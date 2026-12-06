@@ -44,8 +44,21 @@ Other C7/C7.5 A6/A7/S6/S7/RS6/RS7 cars with MIB2 High will probably work. If you
 ## What you need
 
 1. **The green menu enabled** (GEM / engineering menu), to run the installer once.
-2. **Your DS1 connected to the MMI's WiFi hotspot.** In the DS1 WiFi settings, join the car's hotspot (for example `Audi_MMI_xxxx`) with its password. The gauge finds the DS1's address by itself.
+2. **Your DS1 connected to the MMI's WiFi hotspot** (one-time setup, see below).
 3. An SD card for the install files, in the MMI's SD slot.
+
+## Connecting the DS1 to the car (one time)
+
+The MMI's own WiFi hotspot is the network; the DS1 joins it as a client. So the WiFi name and password are entered **on the DS1**, not in this project's settings. The gauge then finds the DS1 on the hotspot by itself (`ds1_ip=auto`).
+
+1. **Find the hotspot name and password in the MMI.** In the MMI's connection settings, open the WiFi hotspot settings. The name looks like `Audi_MMI_1234`. Make sure the hotspot is switched on.
+2. **Open the DS1's settings page.** Connect a phone to the DS1's own WiFi network and open its web page (usually `http://192.168.4.1`).
+3. **Join the car's hotspot.** In the DS1's WiFi or network settings, choose the option to join an existing network (client mode). Enter the MMI hotspot name and password, then save. The exact menu names depend on the DS1 firmware.
+4. **Check it.** Restart the car. In the MMI's hotspot settings, the DS1 should appear in the list of connected devices.
+
+The DS1 accepts only one live-data client at a time. While the gauge service is running, the DS1 web page on your phone can't show live data. To use the phone again, use the off switch or uninstall.
+
+Why not the other way round, with the MMI joining the DS1's WiFi? The MMI's WiFi client is used for internet sharing and proved unreliable for this. Changing it from a script can even restart the MMI, so this project never touches the MMI's WiFi settings.
 
 ## Install
 
