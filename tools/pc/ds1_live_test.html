@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>DS1 live data test</title>
+<style>
+  body { background:#111; color:#ddd; font-family:Consolas, monospace; margin:16px; }
+  h1 { font-size:18px; color:#7cf; margin:0 0 8px; }
+  #bar { margin-bottom:10px; }
+  button { background:#245; color:#fff; border:1px solid #48a; padding:6px 12px; margin-right:6px; cursor:pointer; }
+  button:disabled { opacity:.4; cursor:default; }
+  #status { color:#fc6; margin:6px 0; }
+  #stats { color:#9c9; margin-bottom:10px; }
+  table { border-collapse:collapse; }
+  td, th { padding:2px 10px; border-bottom:1px solid #222; text-align:left; }
+  td.v { color:#fff; text-align:right; min-width:90px; }
+  #log { height:160px; overflow:auto; background:#000; color:#888; padding:6px; margin-top:12px; font-size:12px; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<h1>DS1 live data test (read-only)</h1>
+<div id="bar">
+  DS1 address: <input id="addr" value="192.168.4.1" size="14">
+  <button id="btnConnect">Connect</button>
+  <button id="btnStart" disabled>Start live data</button>
+  <button id="btnStop" disabled>Stop</button>
+  <button id="btnSave" disabled>Save capture</button>
+</div>
+<div id="status">Not connected</div>
+<div id="stats"></div>
+<table id="vals"><thead><tr><th>Channel</th><th>Value</th><th>Unit</th><th>Raster</th></tr></thead><tbody></tbody></table>
+<div id="log"></div>
+
+<script>
+// Sends only the messages the DS1's own web page sends for its live-data view:
+// 'init', 'signal' (keep-alive), 'ds2start', 'ds2stop'. Nothing that writes to the DS1 or ECU.
+let ws, keepAlive, layout = null, lastRaster = {}, frames = 0, framesThisSec = 0, rate = 0;
+const capture = { layoutJson: null, textMessages: [], firstFrames: [] };
+const $ = id => document.getElementById(id);
+
+function log(msg) {
+  const el = $('log');
+  el.textContent += new Date().toLocaleTimeString() + '  ' + msg + '\n';
+  el.scrollTop = el.scrollHeight;
+}
+
+function send(msg) {
+  if (ws && ws.readyState === WebSocket.OPEN) { ws.send(msg); log('sent: ' + msg); }
+}
+
+function decode(item, buf) {
+  const dv = new DataView(buf);
+  // Same arithmetic as the DS1 page's own decode()
+  let r = 0;
+  for (let i = 0; i < item.byte_size; i++) r += (dv.getUint8(item.byte_offset + i) << (i << 3));
+  r &= item.bit_mask;
+  r >>= item.bit_offset;
+  if (item.signed) {
+    if (item.byte_size === 1 && r >= 128) r -= 256;
+    else if (item.byte_size === 2 && r >= 32768) r -= 65536;
+    else if (item.byte_size === 4 && r >= 2147483648) r -= 4294967296;
+  }
+  return r * item.metric_scaler + item.metric_offset;
+}
+
+function buildTable() {
+  const tb = document.querySelector('#vals tbody');
+  tb.innerHTML = '';
+  layout.forEach((it, i) => {
+    const tr = tb.insertRow();
+    tr.insertCell().textContent = it.name;
+    const v = tr.insertCell(); v.className = 'v'; v.id = 'v' + i; v.textContent = '-';
+    tr.insertCell().textContent = it.metric_unit || '';
+    tr.insertCell().textContent = it.raster;
+  });
+}
+
+function onText(data) {
+  if (capture.textMessages.length < 200) capture.textMessages.push(data);
+  if (data[0] === '[') {
+    let parsed;
+    try { parsed = JSON.parse(data); } catch (e) { log('bad JSON: ' + data.slice(0, 120)); return; }
+    const first = parsed[0] || {};
+    if (first.SIG) { return; } // keep-alive status, ignore
+    if (first.NVS_STA) { log('DS1 serial: ' + (first.NVS_STA.serial || '?')); return; }
+    if (parsed.length && parsed[0].byte_offset !== undefined) {
+      layout = parsed;
+      capture.layoutJson = data;
+      log('Got channel layout: ' + layout.length + ' channels');
+      buildTable();
+      $('btnSave').disabled = false;
+      return;
+    }
+    log('JSON: ' + data.slice(0, 200));
+  } else {
+    log('msg: ' + data.slice(0, 200));
+  }
+}
+
+function onBinary(buf) {
+  if (buf.byteLength <= 12) return; // plain CAN frames, ignored (same as DS1 page)
+  const dv = new DataView(buf);
+  const raster = dv.getUint8(0);
+  lastRaster[raster] = buf.slice(5);
+  frames++; framesThisSec++;
+  if (capture.firstFrames.length < 50) {
+    capture.firstFrames.push(Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join(' '));
+  }
+  if (!layout) return;
+  layout.forEach((it, i) => {
+    if (it.raster !== raster) return;
+    try {
+      const val = decode(it, lastRaster[raster]);
+      $('v' + i).textContent = val.toFixed(it.metric_format || 0);
+    } catch (e) { /* frame shorter than expected */ }
+  });
+}
+
+$('btnConnect').onclick = () => {
+  const addr = $('addr').value.trim();
+  $('status').textContent = 'Connecting to ws://' + addr + ':9997 ...';
+  ws = new WebSocket('ws://' + addr + ':9997');
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => {
+    $('status').textContent = 'Connected';
+    $('btnStart').disabled = false;
+    setTimeout(() => send('init'), 1000);
+    keepAlive = setInterval(() => { if (ws.readyState === 1) ws.send('signal'); }, 3000);
+  };
+  ws.onmessage = e => typeof e.data === 'string' ? onText(e.data) : onBinary(e.data);
+  ws.onclose = () => {
+    $('status').textContent = 'Disconnected';
+    clearInterval(keepAlive);
+    $('btnStart').disabled = $('btnStop').disabled = true;
+  };
+  ws.onerror = () => log('WebSocket error (is the laptop on DS1 WiFi and the DS1 app closed?)');
+};
+$('btnStart').onclick = () => { layout = null; send('ds2start'); $('btnStop').disabled = false; };
+$('btnStop').onclick = () => { send('ds2stop'); $('btnStop').disabled = true; };
+$('btnSave').onclick = () => {
+  const blob = new Blob([JSON.stringify(capture, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'ds1_capture.json';
+  a.click();
+};
+setInterval(() => {
+  rate = framesThisSec; framesThisSec = 0;
+  $('stats').textContent = 'Frames: ' + frames + '   (' + rate + ' /s)' + (layout ? '   Channels: ' + layout.length : '');
+}, 1000);
+</script>
+</body>
+</html>

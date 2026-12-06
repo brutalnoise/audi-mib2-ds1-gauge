@@ -1,0 +1,4 @@
+# Original /etc/boot/boot.sh files this installer is allowed to change.
+# Format: <size> <crc32> <firmware>   (get the two numbers with: ds1gauge -h /etc/boot/boot.sh)
+# The installer prints them in install_log.txt when your boot.sh is not listed here.
+1204 80b02c3e MHI2_ER_AU57x_K3663
