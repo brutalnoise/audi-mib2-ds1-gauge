@@ -37,6 +37,8 @@ typedef struct {
 extern Live live;
 
 /* ---- performance results ---- */
+#define DYNO_BINS 90                        /* 0..9000 rpm in 100 rpm steps */
+#define HIST_N 9
 typedef struct {
     int state100, state200;                 /* 0 idle, 1 ready, 2 running, 3 done */
     double run100, run200;                  /* running elapsed (s) */
@@ -44,6 +46,16 @@ typedef struct {
     double whpLive, whpPeak, whpPeakRpm;    /* current/last pull */
     int inPull;
     double massKg, cda, crr, whpFactor;
+    /* dyno: max wheel hp per 100-rpm bin (NaN = no data) for the last and the best pull */
+    double lastBin[DYNO_BINS], bestBin[DYNO_BINS];
+    double lastPeak, lastPeakRpm, lastBoost, lastFrom, lastTo;   /* last finished pull (speeds in km/h) */
+    int lastSpinPct;                                              /* share of samples dropped as wheelspin */
+    double bestPeak, bestPeakRpm, bestBoost;
+    int pulls;                                                     /* finished pulls since start */
+    /* run history, newest first: text lines for the RUNS page */
+    char hist[HIST_N][64];
+    int histBest[HIST_N];                   /* 1 = new best when it happened */
+    int histN;
 } Perf;
 extern Perf perf;
 
@@ -52,6 +64,7 @@ typedef struct {
     int mph, psi, fahrenheit, afr;
     double afrStoich;                 /* 0 = from ethanol content */
     double t1To, t2From, t2To;        /* timer speeds in the display speed unit */
+    int power;                        /* 0 hp, 1 PS, 2 kW */
 } Units;
 extern Units units;
 double u_speed(double kmh);           /* km/h -> display unit */
@@ -60,11 +73,76 @@ double u_temp(double c);
 double u_boost(double bar);
 double u_lambda(double lam, double ethanolPct);
 const char *u_speedName(void);        /* "KM/H" / "MPH" */
+double u_power(double hp);
+const char *u_powerName(void);        /* "HP" / "PS" / "KW" */
+
+/* ---- pages (turn the MMI knob to change page) ---- */
+enum { PAGE_GAUGES, PAGE_DYNO, PAGE_RUNS, PAGE_CODES, PAGE_KINDS };
+
+/* ---- fault codes (read-only; the DS1 runs its own read-codes script) ---- */
+#define DTC_MAX 24
+enum { DTC_NONE, DTC_STOPPING, DTC_READING, DTC_DONE, DTC_FAILED, DTC_NOSCRIPT, DTC_MOVING };
+typedef struct {
+    int state, n;
+    char ecu[32], script[96];
+    char code[DTC_MAX][40];
+    int vag[DTC_MAX];                 /* 1 = VAG-specific code (*_y), 0 = OBD code (*_z) */
+    char status[96], question[96];
+    long tStart, tDone;
+    int op;                           /* 0 read, 1 clear (followed by a read) */
+    int armed; long tArm;             /* clear armed by a knob press; confirmed by a second press */
+    int cleared; long tCleared;       /* last clear finished */
+} Dtc;
+extern Dtc dtc;
+void core_dtc_read(void);             /* start a read (only standing still) */
+int  core_dtc_arm(void);              /* knob press on the Codes page: ask for confirmation */
+int  core_dtc_confirm(void);          /* second knob press while armed: clear, then read again */
+extern int pageList[PAGE_KINDS], nPages;
+
+/* ---- cluster screen (between the dials): items in order; the first one is shown large ---- */
+enum { CL_BOOST, CL_OIL, CL_COOLANT, CL_IAT, CL_KNOCK, CL_LAMBDA, CL_RPM, CL_TIMING, CL_SPEED, CL_PEDAL,
+       CL_ETHANOL, CL_POWER, CL_KINDS };
+#define CLUSTER_MAX 7
+extern int clusterList[CLUSTER_MAX], nCluster, clusterContext;
+extern int clusterEdgeTop, clusterEdgeBottom, clusterRightExtra;   /* visible area between the dial rings */
+int core_cluster_kind(const char *name);   /* "oil" -> CL_OIL, -1 unknown */
+
+/* ---- CSV logging (logger.c; files on the SD card) ---- */
+typedef struct { int mode, hz; } LogCfg;          /* mode 0 off, 1 main values, 2 every channel */
+extern LogCfg logcfg;
+void logger_sample(double tSec);                  /* after each fast-raster frame */
+void logger_end(const char *why);                 /* DS1 gone: close the file */
+const char *logger_state(void);                   /* short text for the header */
+int  core_nchan(void);
+const char *core_chan_name(int k);
+double core_chan_val(int k);
+/* platform: SD card files */
+int  plat_sd_open(const char *name);              /* opens <SD>/DS1_logs/<name> for writing; 0 ok */
+void plat_sd_write(const char *s, int n);
+void plat_sd_flush(void);
+void plat_sd_close(void);
+int  plat_clock(int *ymdhms);                     /* local date/time; 0 if the clock looks unset */
 
 /* ---- show/hide triggers (daemon mode) ---- */
-typedef struct { int key, taps, tapMaxMs, windowMs, blip, hideGear, showSport, hideNoDataS, autoHideMin; } Trig;
+typedef struct { int key, taps, tapMaxMs, windowMs, blip, hideGear, showSport, hideNoDataS, autoHideMin;
+                 int stalk, keys, keyPort, hideOnMmiKeys, starHoldMs; } Trig;
 extern Trig trig;
-int core_take_request(void);       /* 0 none, 1 toggle, 2 show, 3 hide */
+/* requests: 0 none, 1 stalk taps (next page / hide), 2 show, 3 hide, 4 show/hide, 5 stalk held 3 s,
+ *           6 star press, 7 knob right, 8 knob left, 9 knob press, 10 another MMI key (MENU, BACK, ...) */
+enum { REQ_NONE, REQ_STALK_TAPS, REQ_SHOW, REQ_HIDE, REQ_TOGGLE, REQ_STALK_HOLD,
+       REQ_STAR, REQ_KNOB_NEXT, REQ_KNOB_PREV, REQ_KNOB_PRESS, REQ_MMI_KEY, REQ_STAR_HOLD };
+int core_take_request(void);
+void core_request(int r, const char *why);
+/* what the screen should do after a request (ui_handle) */
+typedef struct { int shown, page; } Ui;
+enum { UI_NONE, UI_SHOW, UI_HIDE, UI_PAGE, UI_CLUSTER };      /* UI_CLUSTER: toggle the cluster view */
+int ui_handle(Ui *u, int r);       /* updates u->page; the caller switches the screen for UI_SHOW / UI_HIDE */
+/* keys.c: star button and MMI knob through the ds1keys add-on in the menu software */
+void keys_poll(void);
+void keys_set_shown(int on);          /* tells the add-on whether to keep the knob for the gauge */
+void keys_set_cluster(int on);        /* asks the add-on to show our context on the cluster, or the map again */
+int  keys_connected(void);
+int  plat_connect_local(const char *ip, int port);      /* like plat_connect, without the DS1 address lookup */
 int core_gear(void);
 
 /* ---- core API ---- */
@@ -76,8 +154,13 @@ int  core_connected(void);
 void core_shutdown(void);
 void render_init(void);
 void render_frame(int screenFps);
+void render_page(int page, int screenFps);
+#define CL_H 298                      /* cluster screen height (width FB_W) */
+void render_cluster(void);           /* draws the cluster page into the top CL_H rows of fb */
 /* perf.c */
 void perf_init(void);
 void perf_sample(double tSec, double kmh, double pedal, double rpm, double boostBar);
+int perf_spin_pct(void);                    /* wheelspin share of the current/last pull, % */
+#define SPIN_WARN_PCT 4                     /* above this a pull is flagged and never "best" */
 
 #endif

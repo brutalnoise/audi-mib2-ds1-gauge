@@ -16,6 +16,21 @@ The DS1 (an ESP32 on the car's OBD/flash connection) serves live data on `ws://<
 
 Only **one client** can be connected at a time.
 
+## Fault codes
+
+- **At connect:** the reply to `init` includes the DS1's version, its ECU list (`{"ECUS":{"list":["MED17_1_1"]}}`) and its file directory (`{"DIR":[{"Path":…,"Info":…}]}`).
+- **Reading:** the DS1 reads codes by running its own script, `run/worm/<ECU>_DTC.csv`, with the live stream stopped (`ds2stop`). Its replies are:
+  - `*_z<code>`: an OBD code
+  - `*_y<code>`: a VAG-specific code
+  - `*text`: a status line
+  - `?text[options]`: a question, answered with `answer…`
+  - `notbusy`: finished.
+
+  The gauge then sends `ds2start` to resume the live data.
+- **Safety:** `run` also starts flashes (`*Flash*.csv`, `.dcsv` with a `.bin`). `safe_script()` in `core.c` allows exactly two paths: `/worm/` + the reported ECU + `_DTC.csv` or `_Reset.csv`. It checks that exact path is in the DS1's own file list, and never answers questions.
+- **Clearing:** runs `<ECU>_Reset.csv` the same way, then the read script again with the stream still paused. It needs a star-button hold (or a 3 s stalk hold) plus a confirming press within 10 s, on the Codes page and standing still. All triggers go through `ui_handle()` in `core.c`.
+- **Privacy:** the `init` reply also contains the car's VIN. The gauge does not store or show it.
+
 ## Network
 
 The DS1 joins the MMI's own WiFi hotspot (`uap0`, 10.173.189.0/24) as a client. The MMI's DHCP server records it in `/ramdisk/dnsmasq.leases`, where the gauge looks it up by its Espressif MAC prefix.
@@ -48,6 +63,32 @@ In service mode it:
 - marks itself as shown with `/tmp/ds1gauge.shown`
 - stops cleanly (hiding first) when `/tmp/ds1gauge.stop` appears
 - connects without blocking, so a missing DS1 never freezes it.
+
+## Keys add-on (hmi/ and keys.c)
+
+The star button and the MMI knob go through `ds1keys.jar`, a small bundle of our own that runs inside Audi's menu software (`lsd.jxe`, Java on IBM J9 with the Foundation 1.1 class library, i.e. Java 1.4 level).
+
+- **Key filter:** the bundle adds a filter with the menu software's own `EventDispatcherAdmin.addEventFilter()` (Audi's code uses the same hook). Every key event passes through `Gate.enqueue()`; passing it on (`super.enqueue`) gives it to the menu, not passing it on drops it. A release is dropped exactly when its press was.
+- **What it keeps:** only while the gauge service is connected and has sent a line within 3 s: the star button (code 50), and while the gauge is shown the MMI knob (code 17, turn and press) and joystick moves. Everything else always goes to the menu. If the gauge service stops or hangs, every key goes back to the menu by itself.
+- **Link:** loopback only, `127.0.0.1:31339`, plain text lines. The gauge sends `shown 0|1` on every change and once a second. The bundle sends `key <id> <source> <code> <direction> <clicks> <passed>` for every key event: id 10401 pressed, 10402 released, 10403 turned, 10404 joystick; source 0 MMI, 1 steering wheel; direction 0 right, 1 left.
+- **Key codes:** star 50, knob 17, volume knob 16, BACK 15, MENU 59, corner keys 9–12.
+- **How it is loaded:** the menu software normally uses start lists built into `lsd.jxe`. Given `-Dlsd.bundles=<file>` and `-Dlastmode.properties=<file>` it reads them from files instead (and falls back to the built-in lists if a file can't be read). The enable script makes copies of Audi's own `bundles.properties` (one line added: `DS1Keys=ds1gauge.keys.Activator`) and `lastmode.properties` (add-on list = the built-in `PostStartup,AppDevelopment` plus `DS1Keys`) in `/mnt/app/ds1gauge/hmi/`, and adds one line to `/eso/hmi/lsd/lsd.sh` before the `j9` start line:
+  `VMOPTIONS="$VMOPTIONS -Dlastmode.properties=… -Dlsd.bundles=…"; BOOTCLASSPATH="$BOOTCLASSPATH:/mnt/app/ds1gauge/hmi/ds1keys.jar"`.
+  `bootedit.c` makes all three files (`-l`, `-b`, `-j`; `-k` removes the line), and the scripts check size + CRC of every input and output against the known firmware.
+- **Start-up safety:** the bundle's `start()` only starts a thread, so the menu software never waits for it. Every call into the menu software is wrapped so an error can't stop a key.
+- **Building:** `hmi/build.sh` compiles against our own compile-only stubs of the few Audi/OSGi classes used (`hmi/stubs/`; the output is byte-identical to compiling against the real `lsd.jxe` classes), then `hmi/tools/to_java14.py` converts the classes to Java 1.4 (version 48, no StackMapTable) and refuses anything newer (StringBuilder, boxing, class literals, invokedynamic, ...).
+- **Recovery:** `ds1start.sh` checks the SD card for `ds1gauge_restore_lsd` at every boot and copies the saved `lsd.sh.ds1orig` back if it finds it. The uninstaller also puts `lsd.sh` back.
+- **Why not Audi's event recorder:** the firmware has a debug event recorder (`xEventRecorder`) that reports keys, but it only watches (it can't keep a key from the menu), it also accepts commands that run shell commands as root, and the firewall blocks its port. It was used for the first key tests only.
+
+## Cluster view
+
+The screen between the dials (Audi: KOMO, "Kombi map output") is fed by the MMI: in the cluster's map view, the display manager's cluster display shows context 73 (`DISPLAYABLE_KOMBI_MAP_VIEW`, 800×298) or 75 (route guidance).
+
+- **Our window:** the gauge service creates a second EGL window, 800×298, with displayable id `-7` (the display manager keeps two characters of the id), and declares a context for it once at start: `dmdt dc 98 -7`. A window that is in no active context is not shown anywhere.
+- **Switching:** `dmdt sc 1 <context>` is ignored for the cluster display. The menu software switches it with `DSIDisplayManagement.switchContext(context, 4, 9876)` (display 4, session 9876; `GfxStreamController`), and the keys add-on makes the same call: `cluster on 98` / `cluster off` (back to 73) over the link. The add-on gets the display manager as an OSGi service (`org.dsi.ifc.displaymanagement.DSIDisplayManagement`).
+- **Safety:** the add-on never declares contexts. Its watchdog switches back to 73 within about 3 s if the gauge stops sending; the gauge switches back when the DS1 goes quiet and when it exits.
+- **Visible area:** the dial rings cover the sides of the picture. The edge is modelled as a circle through `cluster_edge_top` (row 0) and `cluster_edge_bottom` (row 280) with its centre on row 300; the right ring covers `cluster_right_extra` more. Tiles, borders and the boost bar follow it (`clE[]` in `render.c`). Defaults are fitted to photos of an S6 C7.5 cluster.
+- **Limits:** the cluster shows the picture only in its map view. If the menu software switches the cluster itself (route guidance starting, a view change), it takes over; hold the star button twice to get the gauge back. Switching off always returns to context 73.
 
 ## Start-up chain
 

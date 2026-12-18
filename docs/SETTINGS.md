@@ -17,6 +17,7 @@ It copies the file to `/mnt/app/ds1gauge/` and restarts the service. If a value 
 | `boost_unit` | from `units` | `bar` (dial −1…+2 bar) or `psi` (dial −15…+30 psi). |
 | `temp_unit` | from `units` | `c` or `f`. |
 | `lambda_unit` | `lambda` | `lambda` or `afr` (air/fuel ratio). |
+| `power_unit` | `hp` | `hp`, `ps` (metric horsepower) or `kw`. |
 | `afr_stoich` | `14.7` | AFR at lambda 1. Use `0` to work it out from the DS1's ethanol reading: 14.7 on E0, about 9.8 on E85 (straight-line blend). |
 | `timer1_to` | `100` / `60` | The first timer runs from standstill to this speed, in the speed unit. |
 | `timer2_from`, `timer2_to` | `100`,`200` / `60`,`130` | The rolling timer, in the speed unit. It's ready again once you drop 5 km/h (about 3 mph) below `timer2_from`. |
@@ -39,6 +40,47 @@ timer2_to=150
 
 Warning colours (oil above 130 °C / 266 °F and so on) use the same limits whatever units are shown. Saved results (`ds1_results.txt`) are written in the units chosen.
 
+## Pages
+
+| Key | Default | Meaning |
+|---|---|---|
+| `pages` | `gauges,dyno,runs,codes` | The pages shown, in order. Any subset works, e.g. `pages=gauges` for the gauges only. |
+
+- **Gauges:** boost dial and live values.
+- **Dyno:** wheel power against rpm. It shows the last full-throttle pull (orange) and the best pull since the MMI started (blue), with peak power, the rpm at the peak, max boost and the speed range.
+- **Runs:** the latest timer runs and pulls, newest first, with your best times.
+- **Codes:** the engine's stored fault codes, read each time you open the page (see below).
+
+Turning the MMI knob steps through the pages (right = next, left = previous) and wraps round. A star press always shows the first page or hides. (With the optional stalk trigger, a double-tap steps through the pages and hides after the last one.)
+
+## Fault codes
+
+Opening the Codes page asks the DS1 to read the engine's fault codes. It uses the DS1's own read-codes script for your ECU (for example `/worm/MED17_1_1_DTC.csv`).
+
+- **Standing still only:** reading pauses the live data for a few seconds, so it only runs below 2 km/h. While moving, the page asks you to stop.
+- **What it shows:** up to 24 codes. OBD codes are shown as P-codes; VAG codes are the DS1's VAG-specific numbers. Look them up in the DS1 app or any scan tool.
+- **Clearing:** on the Codes page, standing still:
+  1. **Press** the MMI knob. The page asks **CLEAR ALL FAULT CODES?**
+  2. **Press** it again within 10 seconds to confirm.
+
+  The DS1 runs its own clear script (`<ECU>_Reset.csv`), then the codes are read again so you see the result. Doing nothing for 10 seconds, or turning the knob, cancels. While moving, the press only shows a "stop first" note. (With the optional stalk trigger: hold the stalk 3 s, then double-tap.)
+- **What clearing also resets:** clearing codes also resets the ECU's readiness monitors, which some emissions inspections check. Codes for a real fault come back.
+- **Safety rule:** the DS1 uses the same `run` command for ECU flashes. The gauge therefore only ever runs two scripts: `/worm/<your ECU>_DTC.csv` (read) and `/worm/<your ECU>_Reset.csv` (clear). Each runs only if the DS1 itself lists that file. It never runs any other file and never answers a DS1 question.
+- **Results:** each read is also written to `ds1_results.txt`.
+
+## CSV logging
+
+| Key | Default | Meaning |
+|---|---|---|
+| `log` | `main` | `main` = the values on the gauges, in your units. `all` = every channel the DS1 sends, in its own metric units. `off` = no logging. |
+| `log_hz` | `20` | Rows per second, from 1 to 100. The DS1's fast data comes at about 80–100 per second. |
+
+- **Where:** files go into a `DS1_logs` folder on the SD card in slot 1, or slot 2 if slot 1 is empty. The card is remounted writable for this.
+- **When:** a new file starts when the engine runs, named after the MMI's date and time, e.g. `ds1_20261207_153012.csv`. It closes when the DS1 goes quiet or the engine has been off for 60 s.
+- **Without a card:** nothing is written. The service checks for a card every 10 seconds, and **REC** shows in the header while it records.
+- **File size:** `main` at 20 Hz is about 80 KB a minute. `all` at 100 Hz can be several MB a minute.
+- **Removing the card:** wait a couple of seconds after REC disappears (engine off for 60 s, or ignition off). Taking it out while recording can lose the last second of the file.
+
 ## Car data (wheel horsepower estimate)
 
 | Key | Default | Meaning |
@@ -51,6 +93,13 @@ Warning colours (oil above 130 °C / 266 °F and so on) use the same limits what
 
 Wheel hp = (mass × acceleration + aero drag + rolling resistance) × speed. Acceleration is worked out from wheel-speed data over about 0.35 s. Wrong mass is the biggest source of error: 100 kg off gives about 5 % off.
 
+The estimate guards against the usual errors:
+- **Gear shifts:** samples during a shift, and for 0.5 s after it, are ignored.
+- **Wheelspin:** samples where the acceleration jumps well above the recent trend are ignored. With quattro all four wheels can spin together, so this is the only way to see it. A pull with more than 4 % of samples dropped for wheelspin is marked **WHEELSPIN** and is never used as the best pull.
+- **Peaks:** a value has to hold for 0.5 s to count as the peak, so single spikes can't set it. This makes the peak read about 1–2 % low, which is the safe side.
+- **Dyno curve:** only from 50 km/h up. Below that the tyres, not the engine, limit acceleration.
+- **Assumptions:** a flat road and dry tyres. Uphill reads low, downhill reads high. For comparable numbers, use the same flat stretch of road.
+
 ## DS1 connection
 
 | Key | Default | Meaning |
@@ -61,13 +110,32 @@ The DS1 accepts only one client at a time. While the service is running, the DS1
 
 ## Show / hide
 
+### Star button and MMI knob (needs the keys add-on, `ds1keys_enable.zip`)
+
 | Key | Default | Meaning |
 |---|---|---|
+| `mmi_keys` | `1` | `1` = use the keys add-on: star = show / hide, knob turn = page, knob press = page action. `0` = off (the add-on then passes every key to the menu). |
+| `hide_on_mmi_keys` | `1` | `1` = MENU, BACK, the corner keys and other MMI keys hide the gauge (the menu still gets the key). `0` = only the star button hides it. The volume knob and steering-wheel keys never hide it. |
+| `star_hold_ms` | `800` | How long the star button must be held to switch the cluster view (300–3000). |
+| `cluster` | `boost,oil,coolant,iat,knock,lambda` | Cluster view items, in order; the first is shown large (boost with a bar and its peak). Up to 7 of: `boost`, `oil`, `coolant`, `iat`, `knock`, `lambda`, `rpm`, `timing`, `speed`, `pedal`, `ethanol`, `power`. |
+| `cluster_edge_top` | `30` | Cluster page shape: where the dial ring's edge is at the top of the picture, in pixels from the side (the picture is 800 px wide). |
+| `cluster_edge_bottom` | `168` | Same at the bottom. The page edge is a circular curve through both points; a smaller top / larger bottom gives more curve. Tune these for other clusters. |
+| `cluster_right_extra` | `10` | How many pixels more the right ring covers than the left one. |
+| `cluster_context` | `98` | Display-manager context number for the cluster view (77–127). Leave as is unless it clashes with something. |
+| `key_port` | `31339` | Port of the add-on's loopback link. Leave as is. |
+
+Without the add-on the service retries quietly every 5 s and logs once that the add-on isn't there. The log line `keys: connected to the ds1keys add-on` confirms it works; the add-on's own log is `/tmp/ds1keys_log.txt` on the MMI.
+
+### Other triggers (off by default; for MMIs without the keys add-on)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `stalk_trigger` | `0` | `1` = cruise-stalk taps show the gauge and step through the pages (settings below). |
 | `trigger_key` | `-1` | Which cruise-stalk value counts as a tap. `-1` = any direction. Set one value to restrict it (see below). |
 | `trigger_taps` | `2` | Number of taps needed (1–5). |
 | `tap_max_ms` | `700` | A tap must be shorter than this. Longer presses (normal cruise use) never count. |
 | `tap_window_ms` | `1500` | All taps must happen within this time. |
-| `blip_trigger` | `1` | `1` = three throttle blips over 60 % within 4 s, below 2 km/h, also toggle. `0` = off. |
+| `blip_trigger` | `0` | `1` = three throttle blips over 60 % within 4 s, below 2 km/h, show or hide the gauges. `0` = off. |
 | `hide_no_data_s` | `15` | Hide when the DS1 has sent nothing for this many seconds (engine off). `0` = never. |
 | `auto_hide_min` | `0` | Hide after this many minutes on screen. `0` = never. |
 | `hide_gear` | `-999` | Hide when the gear channel (`gangi`) equals this value, e.g. your reverse value. `-999` = off. |

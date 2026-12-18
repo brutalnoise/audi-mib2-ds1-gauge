@@ -42,30 +42,59 @@ def reader():
     except Exception: pass
 threading.Thread(target=reader,daemon=True).start()
 while not streaming: time.sleep(0.05)
+# Car model. MOCK_REAL=1: gears, shifts (0.25 s without drive, rpm drop), a power curve over
+# rpm and noisy wheel speeds. MOCK_SPIN=1 adds wet-road wheelspin after each shift: all four
+# wheels run ahead of the car for about 0.4 s (quattro), rpm follows the wheels.
+import os, random
+REAL = os.environ.get('MOCK_REAL') == '1'; SPIN = os.environ.get('MOCK_SPIN') == '1'
+random.seed(7)
+GEARS = [0, 114, 67, 45.5, 33.8, 26.4, 21, 16]      # rpm per km/h, roughly an S6 7-speed (6600 rpm: 58/98/145/195 km/h)
+def shape(rpm):                                        # fraction of peak power over rpm
+    if rpm < 2000: return 0.35
+    if rpm < 5800: return 0.55 + 0.45 * (rpm - 2000) / 3800
+    return max(0.8, 1.0 - (rpm - 5800) / 4000)
 dt=1/80; t=0.0; v=0.0; i=0; phase='idle'; tstart=None; t100=None; t200=None
-while t<32:
-    pedal=0.0; boost=-0.6; a=0.0
+gear=1; shiftEnd=-1; spinStart=-1; peakSeen=0.0
+while t<(40 if REAL else 32):
+    pedal=0.0; boost=-0.6; a=0.0; extra=0.0
     if phase=='idle' and t>3: phase='run'; tstart=t
     if phase=='run':
         pedal=100.0
-        a_power=(WHP*745.7/max(v,0.5) - 0.5*1.204*CDA*v*v - CRR*M*9.81)/M
+        if REAL:
+            rpm_car = max(v*3.6*GEARS[gear], 1500)
+            if rpm_car > 6600 and gear < 7: gear += 1; shiftEnd = t + 0.25; spinStart = t + 1.2
+            P = WHP*745.7*shape(rpm_car)
+            if t < shiftEnd: P = 0.0
+            peakSeen = max(peakSeen, P/745.7)
+        else:
+            P = WHP*745.7
+        a_power=(P/max(v,0.5) - 0.5*1.204*CDA*v*v - CRR*M*9.81)/M
         a=min(a_power, 8.0)
         boost=min(1.5,(t-tstart)*1.2-0.2)
         v+=a*dt
         if t100 is None and v*3.6>=100: t100=t-tstart
         if t200 is None and v*3.6>=200: t200=t-tstart-t100
         if v*3.6>=210: phase='coast'
+        if SPIN and spinStart > 0 and 0 <= t-spinStart < 0.4:      # wheels run ahead, then hook up
+            x = (t-spinStart)/0.4; extra = 5.0*(x/0.35 if x < 0.35 else (1-x)/0.65)
     elif phase=='coast':
         v=max(0.0,v-6*dt)
     kmh=v*3.6
-    rpm=900 if phase!='run' else 3000+((kmh*40)%3500)
+    wheel = kmh + extra
+    if REAL:
+        rpm = 900 if phase!='run' else (wheel*GEARS[gear] if t >= shiftEnd else wheel*GEARS[gear]*1.02)
+        noise = lambda: random.gauss(0, 0.08)
+    else:
+        rpm=900 if phase!='run' else 3000+((kmh*40)%3500)
+        noise = lambda: 0.0
     r1=bytearray(base[1]); ts=int(t*1000)
     r1[1:5]=ts.to_bytes(4,'little')
-    for w in ('VehV_vWhlFrtL','VehV_vWhlFrtR','VehV_vWhlRrL'): put(r1,w,kmh)
-    put(r1,'wped_w',pedal); put(r1,'nmot_w',rpm); put(r1,'psrg_w',962+boost*1000)
+    for w in ('VehV_vWhlFrtL','VehV_vWhlFrtR','VehV_vWhlRrL'): put(r1,w,max(0.0,wheel+noise()))
+    put(r1,'wped_w',pedal); put(r1,'nmot_w',max(rpm,0)); put(r1,'psrg_w',962+boost*1000)
     send(c,2,bytes(r1))
     if i%8==0:
-        r2=bytearray(base[2]); r2[1:5]=ts.to_bytes(4,'little'); send(c,2,bytes(r2))
+        r2=bytearray(base[2]); r2[1:5]=ts.to_bytes(4,'little'); put(r2,'VehV_vWhlRrR',max(0.0,wheel+noise())); send(c,2,bytes(r2))
     i+=1; t+=dt; time.sleep(dt)
+if REAL: print('true peak wheel power %.0f hp' % peakSeen, flush=True)
 print('model: 0-100 %.2f s, 100-200 %.2f s, wheel power %.0f hp'%(t100 or -1, t200 or -1, WHP), flush=True)
 time.sleep(1); c.close()

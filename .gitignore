@@ -3,3 +3,4 @@ native/stubs/
 release/
 *.o
 *.ppm
+hmi/build/

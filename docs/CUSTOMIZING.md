@@ -5,7 +5,9 @@ Everything is in `native/src/`. The code is plain C with no libraries apart from
 | File | What it does |
 |---|---|
 | `core.c` | DS1 WebSocket client, channel decoding, settings parser, show/hide triggers |
-| `perf.c` | 0-100 / 100-200 timers and the wheel-hp estimate |
+| `perf.c` | Timers, the wheel-hp estimate, dyno bins (max power per 100 rpm) and the run history |
+| `logger.c` | CSV logging to the SD card |
+| `nettools.c` | Read-only HTTP / WebSocket helpers for probe scripts (`ds1gauge -g`, `-w`) |
 | `render.c` | Draws the whole screen into an 800×480 RGB buffer (`fb`) |
 | `fonts.c` | Generated glyph images (Inter font). Don't edit by hand; see below |
 | `plat_qnx.c` | QNX side: sockets, EGL window, screen switching, service loop, logs |
@@ -20,11 +22,11 @@ cd native
 
 # PC preview: fake DS1 + host build that saves screenshots
 python3 tools/mock_pull.py ../test-data/layout.json ../test-data/frames.txt 430 &
-gcc -O2 -Isrc -o /tmp/ds1host src/plat_host.c src/core.c src/perf.c src/render.c src/fonts.c -lm
-/tmp/ds1host 127.0.0.1 30 /tmp/final.ppm /tmp/snap   # 30 s run, a snapshot every second
+gcc -O2 -Isrc -o /tmp/ds1host src/plat_host.c src/core.c src/perf.c src/render.c src/fonts.c src/logger.c -lm
+DS1PAGE=1 /tmp/ds1host 127.0.0.1 30 /tmp/final.ppm /tmp/snap   # 30 s run of page 1 (dyno), a snapshot every second
 ```
 
-`mock_pull.py` simulates a full-throttle run with a given wheel power. `mock_trigger.py` sends scripted stalk taps and throttle blips. Convert the `.ppm` files with any image viewer, or with `python3 -c "from PIL import Image; Image.open('/tmp/final.ppm').save('/tmp/final.png')"`.
+`mock_dtc.py` simulates the read-codes script (`DS1PAGE=3 DS1DTC=1` starts a read in the host build), and prints every command it receives. `mock_pull.py` simulates a full-throttle run with a given wheel power. `MOCK_REAL=1` adds gears, shifts, a power curve and noisy wheel speeds; `MOCK_SPIN=1` adds wet-road wheelspin after each shift. `DS1CFG="units=imperial"` passes settings, and CSV logs go to `./DS1_logs`. `mock_trigger.py` sends scripted stalk taps and throttle blips. `tools/test_keys.c` runs the gauge's key handling and prints every screen change (build it with `-Dmain=host_main` on `plat_host.c`); it connects to the keys add-on on 127.0.0.1:31339, so you can run the real add-on classes from `hmi/build/classes` on a PC JVM against small test versions of the Audi event classes and feed it key events. Convert the `.ppm` files with any image viewer, or with `python3 -c "from PIL import Image; Image.open('/tmp/final.ppm').save('/tmp/final.png')"`.
 
 To try a build on the car, copy `build/ds1gauge` into `mod/ds1gauge_install/` on the SD card and run the install script.
 
@@ -68,11 +70,16 @@ python3 tools/mkfonts.py > src/fonts.c
 
 Keep the licence of any font you add. Inter's is in `LICENSE-Inter.txt`.
 
-### Several pages
+### Pages
 
-`render_frame()` draws one page. For more pages:
-- add a `page` variable and call a different draw function for each value
-- switch pages with a new trigger in `core.c`, e.g. a third stalk tap. `trigger_update()` returns its requests through `core_take_request()`, and the request codes are listed in `core.h`.
+`render_page(page)` draws the chosen page: `render_frame()` (gauges), `render_dyno()` or `render_runs()`. Static parts of each page are drawn once into its own background in `render_init()`.
+
+To add a page:
+1. Add an id to the `PAGE_…` enum in `core.h`.
+2. Add its name to the `pages=` parser in `core_config()`.
+3. Add a draw function and a case in `render_page()`.
+
+Turning the MMI knob steps through `pageList[]` (see `ui_handle()` in `core.c`, which also decides what the knob press does on each page).
 
 ## Changing the timers or the power estimate
 

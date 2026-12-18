@@ -94,6 +94,23 @@ double u_lambda(double lam, double eth) {
     return lam * st;
 }
 const char *u_speedName(void) { return units.mph ? "MPH" : "KM/H"; }
+double u_power(double hp) { return units.power == 2 ? hp * 0.745700 : (units.power == 1 ? hp * 1.013869 : hp); }
+const char *u_powerName(void) { return units.power == 2 ? "KW" : (units.power == 1 ? "PS" : "HP"); }
+int pageList[PAGE_KINDS] = { PAGE_GAUGES, PAGE_DYNO, PAGE_RUNS, PAGE_CODES }, nPages = 4;
+int clusterList[CLUSTER_MAX] = { CL_BOOST, CL_OIL, CL_COOLANT, CL_IAT, CL_KNOCK, CL_LAMBDA }, nCluster = 6, clusterContext = 98;
+int clusterEdgeTop = 30, clusterEdgeBottom = 168, clusterRightExtra = 10;
+static const char *CL_NAMES[CL_KINDS] = { "boost", "oil", "coolant", "iat", "knock", "lambda", "rpm", "timing", "speed",
+                                          "pedal", "ethanol", "power" };
+int core_cluster_kind(const char *n) {
+    for (int k = 0; k < CL_KINDS; k++) {
+        const char *a = CL_NAMES[k], *b = n; while (*a && *a == *b) { a++; b++; }
+        if (!*a && (!*b || *b == ',')) return k;
+    }
+    if (n[0] == 'i' && n[1] == 'n') return CL_IAT;           /* "intake" */
+    if (n[0] == 'a' && n[1] == 'f') return CL_LAMBDA;        /* "afr" */
+    return -1;
+}
+LogCfg logcfg = { 1, 20 };
 
 /* value text of 'key' (letters only, lower-cased) or "" */
 static void cfg_word(const char *t, const char *key, char *out, int max) {
@@ -123,6 +140,36 @@ void core_config(const char *t) {
     cfg_word(t, "boost_unit", w, 16);  if (w[0]) units.psi = w[0] == 'p';
     cfg_word(t, "temp_unit", w, 16);   if (w[0]) units.fahrenheit = w[0] == 'f';
     cfg_word(t, "lambda_unit", w, 16); if (w[0]) units.afr = w[0] == 'a';
+    cfg_word(t, "power_unit", w, 16);  if (w[0]) units.power = w[0] == 'k' ? 2 : (w[0] == 'p' ? 1 : 0);
+    cfg_word(t, "log", w, 16);         if (w[0]) logcfg.mode = w[0] == 'a' ? 2 : (w[0] == 'm' ? 1 : 0);
+    {   /* pages=gauges,dyno,runs (any order, any subset) */
+        char pl[64]; cfg_word(t, "pages", pl, 64);
+        if (pl[0]) {
+            int n = 0; const char *p = pl;
+            while (*p && n < PAGE_KINDS) {
+                int k = p[0] == 'g' ? PAGE_GAUGES : (p[0] == 'd' ? PAGE_DYNO : (p[0] == 'r' ? PAGE_RUNS : (p[0] == 'c' || p[0] == 'f' ? PAGE_CODES : -1)));
+                int dup = 0; for (int i = 0; i < n; i++) if (pageList[i] == k) dup = 1;
+                if (k >= 0 && !dup) pageList[n++] = k;
+                while (*p && *p != ',') p++;
+                if (*p == ',') p++;
+            }
+            if (n) nPages = n;
+        }
+    }
+    {   /* cluster=boost,oil,coolant,iat,knock,lambda (first one large; up to 7) */
+        char cl[128]; cfg_word(t, "cluster", cl, 128);
+        if (cl[0]) {
+            int n = 0; const char *p = cl;
+            while (*p && n < CLUSTER_MAX) {
+                int k = core_cluster_kind(p);
+                int dup = 0; for (int i = 0; i < n; i++) if (clusterList[i] == k) dup = 1;
+                if (k >= 0 && !dup) clusterList[n++] = k;
+                while (*p && *p != ',') p++;
+                if (*p == ',') p++;
+            }
+            if (n) nCluster = n;
+        }
+    }
     if (units.mph) { units.t1To = 60; units.t2From = 60; units.t2To = 130; }
     while (*t) {
         char key[32]; int k = 0;
@@ -139,6 +186,7 @@ void core_config(const char *t) {
         if (seq(key, "mass_kg") && v > 500 && v < 5000) perf.massKg = v;
         else if (seq(key, "mass_lb") && v > 1100 && v < 11000) perf.massKg = v * 0.45359237;
         else if (seq(key, "afr_stoich") && v >= 0 && v < 30) units.afrStoich = v;
+        else if (seq(key, "log_hz") && v >= 1 && v <= 100) logcfg.hz = (int)v;
         else if (seq(key, "timer1_to") && v >= 10 && v < 400) units.t1To = v;
         else if (seq(key, "timer2_from") && v >= 10 && v < 400) units.t2From = v;
         else if (seq(key, "timer2_to") && v >= 20 && v < 450) units.t2To = v;
@@ -154,6 +202,15 @@ void core_config(const char *t) {
         else if (seq(key, "show_sport")) trig.showSport = (int)v;
         else if (seq(key, "hide_no_data_s") && v >= 0) trig.hideNoDataS = (int)v;
         else if (seq(key, "auto_hide_min") && v >= 0) trig.autoHideMin = (int)v;
+        else if (seq(key, "stalk_trigger")) trig.stalk = (int)v;
+        else if (seq(key, "mmi_keys")) trig.keys = (int)v;
+        else if (seq(key, "key_port") && v > 0 && v < 65536) trig.keyPort = (int)v;
+        else if (seq(key, "star_hold_ms") && v >= 300 && v <= 3000) trig.starHoldMs = (int)v;
+        else if (seq(key, "cluster_context") && v >= 77 && v <= 127) clusterContext = (int)v;
+        else if (seq(key, "cluster_edge_top") && v >= 0 && v <= 300) clusterEdgeTop = (int)v;
+        else if (seq(key, "cluster_edge_bottom") && v >= 0 && v <= 300) clusterEdgeBottom = (int)v;
+        else if (seq(key, "cluster_right_extra") && v >= -50 && v <= 50) clusterRightExtra = (int)v;
+        else if (seq(key, "hide_on_mmi_keys")) trig.hideOnMmiKeys = (int)v;
     }
     char l[160] = "config: mass "; u_appf(l, 160, perf.massKg, 0); u_app(l, 160, " kg, CdA ");
     u_appf(l, 160, perf.cda, 2); u_app(l, 160, ", Crr "); u_appf(l, 160, perf.crr, 3);
@@ -163,8 +220,17 @@ void core_config(const char *t) {
     u_app(ul, 160, units.fahrenheit ? ", F" : ", C"); u_app(ul, 160, units.afr ? ", AFR" : ", lambda");
     u_app(ul, 160, ", timers 0-"); u_appf(ul, 160, units.t1To, 0); u_app(ul, 160, " and ");
     u_appf(ul, 160, units.t2From, 0); u_app(ul, 160, "-"); u_appf(ul, 160, units.t2To, 0);
+    u_app(ul, 160, ", power "); u_app(ul, 160, u_powerName());
     plat_log(ul);
+    char ll[96] = "pages "; u_appi(ll, 96, nPages); u_app(ll, 96, ", csv log ");
+    u_app(ll, 96, logcfg.mode == 2 ? "all channels" : (logcfg.mode == 1 ? "main values" : "off"));
+    u_app(ll, 96, " at "); u_appi(ll, 96, logcfg.hz); u_app(ll, 96, " Hz");
+    plat_log(ll);
     if (units.t2To <= units.t2From) { units.t2To = units.t2From + 50; }
+    char kl[120] = "controls: star button + knob "; u_app(kl, 120, trig.keys ? "on, port " : "off"); if (trig.keys) u_appi(kl, 120, trig.keyPort);
+    u_app(kl, 120, ", stalk "); u_appi(kl, 120, trig.stalk);
+    u_app(kl, 120, ", hide on MMI keys "); u_appi(kl, 120, trig.hideOnMmiKeys);
+    plat_log(kl);
     char tl[160] = "trigger: key "; u_appi(tl, 160, trig.key); u_app(tl, 160, ", taps "); u_appi(tl, 160, trig.taps);
     u_app(tl, 160, ", blip "); u_appi(tl, 160, trig.blip); u_app(tl, 160, ", hide_gear "); u_appi(tl, 160, trig.hideGear);
     u_app(tl, 160, ", show_sport "); u_appi(tl, 160, trig.showSport);
@@ -176,6 +242,7 @@ typedef struct { char var[40]; int raster, off, size, mask, shift, sgn; double s
 #define MAX_ITEMS 320
 static Item items[MAX_ITEMS];
 static int nitems = 0;
+static int layoutOk_(void);
 #define MAX_RASTER 8
 #define RASTER_BYTES 1024
 static unsigned char raster[MAX_RASTER][RASTER_BYTES];
@@ -230,8 +297,12 @@ static void parse_layout(const char *js, int n) {
     }
 }
 /* same arithmetic as the DS1 web page's decode() */
-static double val(int w) {
-    int k = widx[w]; if (k < 0) return u_nan();
+static double item_val(int k);
+static double val(int w) { int k = widx[w]; return k < 0 ? u_nan() : item_val(k); }
+int core_nchan(void) { return layoutOk_() ? nitems : 0; }
+const char *core_chan_name(int k) { return items[k].var; }
+double core_chan_val(int k) { return item_val(k); }
+static double item_val(int k) {
     Item *it = &items[k];
     if (it->off + it->size > rasterLen[it->raster]) return u_nan();
     const unsigned char *d = raster[it->raster];
@@ -279,11 +350,58 @@ static void update_live(void) {
 
 
 /* ======================= show/hide triggers ======================= */
-Trig trig = { -1, 2, 700, 1500, 1, -999, -999, 15, 0 };
+Trig trig = { -1, 2, 700, 1500, 0, -999, -999, 15, 0,   0, 1, 31339, 1, 800 };
 static int request = 0;
 int core_take_request(void) { int r = request; request = 0; return r; }
 int core_gear(void) { return curGear; }
 static void req(int r, const char *why) { request = r; char l[80] = "trigger: "; u_app(l, 80, why); plat_log(l); }
+void core_request(int r, const char *why) { req(r, why); }
+
+/* One place that decides what a request does, for every trigger source.
+ * Star button: show / hide. MMI knob (kept from the menu while the gauge is shown):
+ * turn = next / previous page, press = page action - on the Codes page the first press
+ * arms "clear codes" (standing still) and a second press within 10 s clears.
+ * Any other MMI key (MENU, BACK, ...) hides the gauge; the menu gets that key as normal. */
+int ui_handle(Ui *u, int r) {
+    int onCodes = u->shown && pageList[u->page] == PAGE_CODES;
+    switch (r) {
+    case REQ_STAR_HOLD:
+        return UI_CLUSTER;
+    case REQ_STAR:
+        if (!u->shown) { u->page = 0; return UI_SHOW; }
+        dtc.armed = 0; return UI_HIDE;
+    case REQ_KNOB_NEXT:
+    case REQ_KNOB_PREV:
+        if (!u->shown) return UI_NONE;
+        dtc.armed = 0;
+        u->page = (u->page + (r == REQ_KNOB_NEXT ? 1 : nPages - 1)) % nPages; return UI_PAGE;
+    case REQ_KNOB_PRESS:
+        if (!onCodes) return UI_NONE;                      /* other pages: no action yet */
+        if (dtc.armed) core_dtc_confirm(); else core_dtc_arm();
+        return UI_NONE;
+    case REQ_MMI_KEY:
+        if (!u->shown || !trig.hideOnMmiKeys) return UI_NONE;
+        dtc.armed = 0; return UI_HIDE;
+    case REQ_STALK_HOLD:
+        if (onCodes) core_dtc_arm();
+        return UI_NONE;
+    case REQ_STALK_TAPS:
+        if (onCodes && dtc.armed) { core_dtc_confirm(); return UI_NONE; }
+        if (!u->shown) { u->page = 0; return UI_SHOW; }
+        if (u->page + 1 < nPages) { u->page++; return UI_PAGE; }
+        dtc.armed = 0; return UI_HIDE;
+    case REQ_TOGGLE:
+        if (!u->shown) { u->page = 0; return UI_SHOW; }
+        dtc.armed = 0; return UI_HIDE;
+    case REQ_SHOW:
+        if (!u->shown) { u->page = 0; return UI_SHOW; }
+        return UI_NONE;
+    case REQ_HIDE:
+        if (!u->shown) return UI_NONE;
+        dtc.armed = 0; return UI_HIDE;
+    }
+    return UI_NONE;
+}
 
 /* Stalk: the resting value is learnt (any value held for 3 s). A "tap" is leaving the
  * resting value and coming back within tap_max_ms. trigger_taps taps inside
@@ -291,21 +409,24 @@ static void req(int r, const char *why) { request = r; char l[80] = "trigger: ";
  * (normal cruise use) never counts. */
 static void trigger_update(int ci, int si, int gi) {
     long now = plat_ms();
-    static int stable = -999, idle = -999, pressed = 0, taps = 0, lastSport = -999;
+    static int stable = -999, idle = -999, pressed = 0, taps = 0, lastSport = -999, holdSent = 0;
     static long tStable, tPress, tFirst;
-    if (ci >= 0) {
+    if (trig.stalk && ci >= 0) {
         if (ci != stable) { stable = ci; tStable = now; }
-        if (now - tStable >= 3000 && ci != idle) {
-            idle = ci; pressed = 0; taps = 0;
+        /* resting value: learnt after 3 s at start; later a new one needs 6 s, so a 3 s hold is a "hold" */
+        if (now - tStable >= (idle == -999 ? 3000 : 6000) && ci != idle) {
+            idle = ci; pressed = 0; taps = 0; holdSent = 0;
             char l[64] = "stalk rest value "; u_appi(l, 64, idle); plat_log(l);
         }
         if (idle != -999) {
-            if (!pressed && ci != idle && (trig.key < 0 || ci == trig.key)) { pressed = 1; tPress = now; }
+            if (!pressed && ci != idle && (trig.key < 0 || ci == trig.key)) { pressed = 1; tPress = now; holdSent = 0; }
+            else if (pressed && ci != idle && !holdSent && now - tPress >= 3000) { holdSent = 1; taps = 0; req(5, "stalk held 3 s"); }
             else if (pressed && ci == idle) {
                 pressed = 0;
-                if (now - tPress <= trig.tapMaxMs) {
+                if (holdSent) { holdSent = 0; taps = 0; }
+                else if (now - tPress <= trig.tapMaxMs) {
                     if (taps == 0 || now - tFirst > trig.windowMs) { taps = 1; tFirst = now; } else taps++;
-                    if (taps >= trig.taps) { taps = 0; req(1, "stalk taps -> toggle"); }
+                    if (taps >= trig.taps) { taps = 0; req(1, "stalk taps -> next page / hide"); }
                 } else taps = 0;
             }
         }
@@ -316,7 +437,7 @@ static void trigger_update(int ci, int si, int gi) {
         if (!up && live.pedal > 60) {
             up = 1;
             if (blips == 0 || now - tB > 4000) { blips = 1; tB = now; } else blips++;
-            if (blips >= 3) { blips = 0; req(1, "throttle blips -> toggle"); }
+            if (blips >= 3) { blips = 0; req(4, "throttle blips -> show/hide"); }
         } else if (up && live.pedal < 20) up = 0;
     }
     /* optional: follow the S position of the gear lever */
@@ -328,12 +449,139 @@ static void trigger_update(int ci, int si, int gi) {
     if (trig.hideGear != -999 && gi == trig.hideGear) { static long tLast; if (now - tLast > 1000) { tLast = now; request = 3; } }
 }
 
+
+/* ======================= fault codes (read-only) =======================
+ * The DS1 reads codes by running one of its own scripts: "run/worm/<ECU>_DTC.csv".
+ * The same "run" command also starts ECU flashes, so this code only ever sends
+ * run + a path that (1) is exactly /worm/<ECU>_DTC.csv for the ECU the DS1 reports,
+ * and (2) the DS1 itself lists in its file directory. Nothing else is ever run. */
+Dtc dtc;
+static void ws_send_text(const char *s);
+static int dirHasScript = 0, dirHasReset = 0;
+static char resetScript[96];
+
+static void dtc_copy(char *d, int max, const char *p, int n) { int k = 0; while (k < n && k < max - 1) { d[k] = p[k]; k++; } d[k] = 0; }
+static int safe_script(const char *s) {
+    char want[96] = "/worm/"; u_app(want, 96, dtc.ecu); u_app(want, 96, "_DTC.csv");
+    char rst[96] = "/worm/"; u_app(rst, 96, dtc.ecu); u_app(rst, 96, "_Reset.csv");
+    /* the ONLY two scripts this code may ever run */
+    int ok = (seq(s, want) && dirHasScript) || (seq(s, rst) && dirHasReset);
+    if (!dtc.ecu[0] || !ok) return 0;
+    for (const char *c = s; *c; c++) if (*c == ',' || (c[0] == '.' && c[1] == '.')) return 0;
+    return 1;
+}
+static void dtc_resume(void) { ws_send_text("ds2start"); }
+
+static void dtc_text(const char *p, int n) {
+    /* init replies: ECU list and file directory */
+    int k = find(p, n, "\"ECUS\"");
+    if (k >= 0) {
+        int a = find(p + k, n - k, "\"list\":[\"");
+        if (a >= 0) {
+            const char *q = p + k + a + 9; int m = 0;
+            while (q + m < p + n && q[m] != '"' && m < 31) m++;
+            dtc_copy(dtc.ecu, 32, q, m);
+            char l[64] = "ECU: "; u_app(l, 64, dtc.ecu); plat_log(l);
+        }
+        return;
+    }
+    if (find(p, n, "\"DIR\"") >= 0) {
+        if (dtc.ecu[0]) {
+            char want[120] = "\"Path\":\"/worm/"; u_app(want, 120, dtc.ecu); u_app(want, 120, "_DTC.csv\"");
+            dirHasScript = find(p, n, want) >= 0;
+            if (dirHasScript) { u_cpy(dtc.script, "/worm/", 96); u_app(dtc.script, 96, dtc.ecu); u_app(dtc.script, 96, "_DTC.csv"); }
+            plat_log(dirHasScript ? "DS1 has a read-codes script" : "DS1 has no read-codes script for this ECU");
+            char wr[120] = "\"Path\":\"/worm/"; u_app(wr, 120, dtc.ecu); u_app(wr, 120, "_Reset.csv\"");
+            dirHasReset = find(p, n, wr) >= 0;
+            if (dirHasReset) { u_cpy(resetScript, "/worm/", 96); u_app(resetScript, 96, dtc.ecu); u_app(resetScript, 96, "_Reset.csv"); }
+            plat_log(dirHasReset ? "DS1 has a clear-codes script" : "DS1 has no clear-codes script for this ECU");
+        }
+        return;
+    }
+    if (dtc.state != DTC_READING) return;
+    if (n >= 7 && p[0] == 'n' && find(p, n, "notbusy") == 0) {
+        if (dtc.op == 1) {                       /* clear finished: read again to show the result */
+            char l[160] = "fault codes cleared (DS1 finished the clear script)";
+            if (dtc.status[0]) { u_app(l, 160, ": "); u_app(l, 160, dtc.status); }
+            plat_log(l); plat_append(l);
+            dtc.cleared = 1; dtc.tCleared = plat_ms();
+            dtc.op = 0; dtc.n = 0; dtc.status[0] = dtc.question[0] = 0;
+            dtc.state = DTC_STOPPING; dtc.tStart = plat_ms() - 300;   /* stream still stopped: read in 0.5 s */
+            return;
+        }
+        dtc.state = DTC_DONE; dtc.tDone = plat_ms(); dtc_resume();
+        char l[200] = "fault codes read: "; u_appi(l, 200, dtc.n);
+        for (int i = 0; i < dtc.n; i++) { u_app(l, 200, " "); u_app(l, 200, dtc.code[i]); }
+        plat_log(l); plat_append(l);
+        return;
+    }
+    if (dtc.op == 0 && p[0] == '*' && n > 3 && p[1] == '_' && (p[2] == 'z' || p[2] == 'y')) {
+        if (dtc.n < DTC_MAX) { dtc_copy(dtc.code[dtc.n], 40, p + 3, n - 3); dtc.vag[dtc.n] = p[2] == 'y'; dtc.n++; }
+        return;
+    }
+    if (p[0] == '*') { int s = p[1] == '[' ? 2 : 1; dtc_copy(dtc.status, 96, p + s, n - s); return; }
+    if (p[0] == '?') {                           /* never answered from here: the DS1 times out by itself */
+        int b = 1, e = 1; while (e < n && p[e] != '[') e++;
+        dtc_copy(dtc.question, 96, p + b, e - b);
+        plat_log("DS1 asked a question during the code read - not answered");
+    }
+}
+
+void core_dtc_read(void) {
+    if (dtc.state == DTC_STOPPING || dtc.state == DTC_READING) return;
+    if (!layoutOk_()) { dtc.state = DTC_FAILED; u_cpy(dtc.status, "DS1 not connected", 96); return; }
+    if (u_isnan(live.speedKmh) || live.speedKmh > 2) { dtc.state = DTC_MOVING; return; }
+    if (!safe_script(dtc.script)) { dtc.state = DTC_NOSCRIPT; return; }
+    dtc.n = 0; dtc.status[0] = dtc.question[0] = 0; dtc.op = 0; dtc.armed = 0; dtc.cleared = 0;
+    ws_send_text("ds2stop");                    /* the DS1 runs scripts with the live stream paused */
+    dtc.state = DTC_STOPPING; dtc.tStart = plat_ms();
+    plat_log("fault code read: live data paused");
+}
+
+static int dtc_idle(void) { return dtc.state != DTC_STOPPING && dtc.state != DTC_READING; }
+int core_dtc_arm(void) {
+    if (!dtc_idle() || !layoutOk_()) return 0;
+    if (u_isnan(live.speedKmh) || live.speedKmh > 2) { dtc.state = DTC_MOVING; return 0; }
+    if (!safe_script(resetScript)) { u_cpy(dtc.status, "No clear-codes script on the DS1", 96); return 0; }
+    dtc.armed = 1; dtc.tArm = plat_ms();
+    plat_log("clear codes armed - waiting for the confirm press");
+    return 1;
+}
+int core_dtc_confirm(void) {
+    if (!dtc.armed) return 0;
+    dtc.armed = 0;
+    if (plat_ms() - dtc.tArm > 10000) return 0;
+    if (!dtc_idle() || !layoutOk_() || u_isnan(live.speedKmh) || live.speedKmh > 2) return 1;   /* consumed, nothing done */
+    if (!safe_script(resetScript)) return 1;
+    dtc.n = 0; dtc.status[0] = dtc.question[0] = 0; dtc.op = 1; dtc.cleared = 0;
+    ws_send_text("ds2stop");
+    dtc.state = DTC_STOPPING; dtc.tStart = plat_ms();
+    plat_log("clear codes confirmed: live data paused");
+    return 1;
+}
+
+static void dtc_poll(long now) {
+    if (dtc.armed && now - dtc.tArm > 10000) { dtc.armed = 0; plat_log("clear codes not confirmed (10 s)"); }
+    if (dtc.state == DTC_STOPPING && now - dtc.tStart > 800) {
+        const char *sc = dtc.op == 1 ? resetScript : dtc.script;
+        if (!safe_script(sc)) { dtc.state = DTC_FAILED; dtc_resume(); return; }
+        char cmd[110] = "run"; u_app(cmd, 110, sc);
+        ws_send_text(cmd);
+        dtc.state = DTC_READING; dtc.tStart = now;
+        u_cpy(dtc.status, dtc.op == 1 ? "Clearing fault codes..." : "Reading fault codes...", 96);
+    } else if (dtc.state == DTC_READING && now - dtc.tStart > 45000) {
+        dtc.state = DTC_FAILED; u_cpy(dtc.status, dtc.op == 1 ? "Clear: no answer from the DS1 (timeout)" : "No answer from the DS1 (timeout)", 96);
+        plat_log("fault code read timed out"); dtc_resume();
+    }
+}
+
 /* ======================= WebSocket client ======================= */
 static char ds1ip[64];
 static int sock = -1, wsState = 0;          /* 0 down, 1 handshaking, 2 open */
 static long tConnect, tNextTry, tLastRx, tNextSignal;
 static int sentInit, sentStart, layoutOk, reqSent;
 static char req_[300];
+static int layoutOk_(void) { return layoutOk; }
 static int framesThisSec; static long tFpsStart;
 #define RXBUF 131072
 static unsigned char rx[RXBUF]; static int rxn = 0;
@@ -363,10 +611,16 @@ static void ws_close(const char *why) {
     sock = -1; wsState = 0; rxn = 0; msgn = 0; layoutOk = 0; live.connected = 0;
     tNextTry = plat_ms() + 2000;
     char l[128] = "DS1 disconnected: "; u_app(l, 128, why); plat_log(l);
+    if (dtc.state == DTC_STOPPING || dtc.state == DTC_READING) { dtc.state = DTC_FAILED; u_cpy(dtc.status, "DS1 disconnected", 96); }
+    logger_end("DS1 disconnected");
 }
+static void dtc_text(const char *p, int n);
 static void handle_message(int op, unsigned char *p, int n) {
     if (op == 1) {
-        if (n > 0 && p[0] == '[' && find((const char *)p, n, "\"byte_offset\"") >= 0) {
+        if (n > 0 && p[0] != '[') dtc_text((const char *)p, n);
+        else if (n > 0 && (find((const char *)p, n, "\"ECUS\"") >= 0 || find((const char *)p, n, "\"DIR\"") >= 0))
+            dtc_text((const char *)p, n);
+        else if (n > 0 && p[0] == '[' && find((const char *)p, n, "\"byte_offset\"") >= 0) {
             parse_layout((const char *)p, n);
             layoutOk = 1; live.connected = 1;
             char l[96] = "channel layout: "; u_appi(l, 96, nitems); plat_log(l);
@@ -381,6 +635,7 @@ static void handle_message(int op, unsigned char *p, int n) {
                 if (r == 1) {   /* fast raster: feed the performance timers with the DS1 timestamp */
                     unsigned ts = p[1] | (p[2] << 8) | (p[3] << 16) | ((unsigned)p[4] << 24);
                     perf_sample(ts / 1000.0, live.speedKmh, live.pedal, live.rpm, live.boostBar);
+                    logger_sample(ts / 1000.0);
                 }
             }
         }
@@ -475,6 +730,7 @@ void core_poll(void) {
     }
     if (!sentInit && now - tConnect > 1000) { ws_send_text("init"); sentInit = 1; }
     if (!sentStart && now - tConnect > 2000) { ws_send_text("ds2start"); sentStart = 1; tNextSignal = now + 3000; }
+    if (sentStart) dtc_poll(now);
     if (sentStart && now > tNextSignal) { ws_send_text("signal"); tNextSignal = now + 3000; }
     ws_parse();
     if (wsState == 2 && now - tLastRx > 6000) ws_close("no data for 6 s");

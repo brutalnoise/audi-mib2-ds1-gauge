@@ -18,9 +18,25 @@ BOOT=/net/mmx/mnt/system/etc/boot/boot.sh
 [ -f $P/ds1gauge ] || fail "missing $P/ds1gauge on the card"
 cp $P/ds1gauge /tmp/ds1g_tool && chmod 755 /tmp/ds1g_tool || fail "cannot copy program to /tmp"
 T=/tmp/ds1g_tool
+# the keys add-on line in Audi's lsd.sh (if enabled) goes too: it points into $APP
+LS=/net/mmx/mnt/app/eso/hmi/lsd/lsd.sh; LS_ORIG="4125 81061653"
+KEYS=0
+if grep ds1gauge $LS > /dev/null 2>&1; then
+  [ -f $LS.ds1orig ] && [ "$($T -h $LS.ds1orig)" = "$LS_ORIG" ] || fail "lsd.sh has the keys add-on line but no valid backup - run ds1keys_undo first, or ask for help"
+  KEYS=1
+fi
 
 # 1. stop the service (it hides the gauges first)
 touch /tmp/ds1gauge.stop; sleep 3
+
+# 1b. keys add-on: original lsd.sh back (while the boot line and its recovery switch still exist)
+if [ $KEYS = 1 ]; then
+  mount -uw /net/mmx/mnt/app || fail "cannot make /mnt/app writable"
+  cp $LS.ds1orig $LS.ds1new && chmod 755 $LS.ds1new && mv -f $LS.ds1new $LS; sync
+  [ "$($T -h $LS)" = "$LS_ORIG" ] || fail "!!! lsd.sh NOT verified - put an empty file ds1gauge_restore_lsd on the card and restart !!!"
+  say "lsd.sh: keys add-on line removed, original verified"
+  mount -ur /net/mmx/mnt/app 2>/dev/null
+fi
 
 # 2. remove the boot line
 if grep ds1gauge $BOOT > /dev/null; then

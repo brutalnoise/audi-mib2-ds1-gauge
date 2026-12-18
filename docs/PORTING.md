@@ -27,6 +27,17 @@ Then run the installer again. Please share the line (open an issue or pull reque
 
 **Why the line goes *before* `startup.sh`:** on the tested firmware, `boot.sh` never gets past that line, because `startup.sh` keeps running. A line added at the end would never run. The inserted line is a background job (`( waitfor … && sh ds1start.sh ) &`), so it doesn't delay booting. It waits up to 180 s for `/mnt/app/ds1gauge/ds1start.sh` to appear, then gives up quietly.
 
+### The keys add-on on other firmware
+
+`ds1keys_enable` checks three of Audi's files by size + CRC (`lsd.sh`, `lastmode.properties`, `bundles.properties` in `/eso/hmi/lsd/`) and only knows K3663. On other firmware it stops with "not the known version - nothing changed". To add yours:
+
+1. Copy the three files to a PC (SSH, or a small dump script).
+2. Check that `lsd.sh` starts the menu software with a line beginning `on -p 12 /ifs/jre/bin/j9 ` (the add-on line goes just before it), that `lastmode.properties` has exactly one `Addon=` and one `SWDLAddon=` line, and that `bundles.properties` holds the same bundles as the one built into `lsd.jxe` (it does on K3663).
+3. Build the host tool from `native/src/bootedit.c` (`gcc -DHOST -o be bootedit.c` after adding a `main`, or use the `-h -j -l -b` modes of the MMI binary) and run `-h` on the originals and `-j` / `-l` / `-b` on them. Put the before and after values into `ORIG`/`NEW`, `LM_ORIG`/`LM_NEW` and `BU_ORIG`/`BU_NEW` in `mmi/keys_enable/mod/command.sh` (and `ORIG`/`NEW` in `keys_undo` and `LS_ORIG` in the uninstaller).
+4. Check the built-in add-on list of your `lsd.jxe` (`AppStatusSourceGenerated`); if it isn't `PostStartup,AppDevelopment`, change `ADDON_LINE` / `SWDL_LINE` in `bootedit.c`.
+
+The key codes (star 50, knob 17) are the same constants in Audi's `KeyEvent` class across MIB2 High firmware, but check them in `/tmp/ds1keys_log.txt` and the gauge log if a key does nothing.
+
 ## 2. Paths and tools on the MMI
 
 The scripts use these paths; check they exist on your unit (for example with M.I.B.'s shell or a small dump script):
@@ -90,5 +101,6 @@ Set `mass_kg` (and `cda` if you know it) for the car; see [SETTINGS.md](SETTINGS
 
 Open a pull request with:
 - the `known_boot.txt` line (size, CRC, firmware name)
+- for the keys add-on: the size + CRC values of `lsd.sh`, `lastmode.properties` and `bundles.properties` before and after
 - any path, screen or channel changes, behind `#ifdef` or a setting where possible, so one build keeps working for everyone
 - what you tested: install, reboot, show/hide, uninstall.

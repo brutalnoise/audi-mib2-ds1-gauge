@@ -123,10 +123,15 @@ static void resolve_ds1(const char *dflt, char *out) {
         p = *e ? e + 1 : e;
     }
 }
+static int tcp_open(const char *use, int port);
 int plat_connect(const char *ip, int port) {
     static char last[32];
     char use[32]; resolve_ds1(ip, use);
     if (!seq_(use, last)) { char l[64] = "DS1 address "; u_app(l, 64, use); plat_log(l); u_cpy(last, use, 32); }
+    return tcp_open(use, port);
+}
+int plat_connect_local(const char *ip, int port) { return tcp_open(ip, port); }
+static int tcp_open(const char *use, int port) {
     int s = socket(2 /*AF_INET*/, 1 /*SOCK_STREAM*/, 0);
     if (s < 0) { plat_log("socket() failed"); return -1; }
     struct sockaddr_in_bsd a;
@@ -156,6 +161,38 @@ static GLuint shader(GLenum type, const char *src) {
 }
 
 int bootedit(int argc, char **argv);
+int nettools(int argc, char **argv);
+int mkdir(const char *, unsigned); long time(long *); int *localtime(const long *);
+unsigned fwrite(const void *, unsigned, unsigned, FILE *);
+
+/* ---- SD card files (CSV logs) ---- */
+static FILE *sdf;
+int plat_sd_open(const char *name) {
+    static const char *cards[2] = { "/fs/sda0", "/fs/sdb0" };
+    static int remounted[2];
+    for (int i = 0; i < 2; i++) {
+        if (access(cards[i], 0) != 0) { remounted[i] = 0; continue; }
+        if (!remounted[i]) {            /* cards are mounted read-only by default */
+            char c[64] = "mount -uw "; u_app(c, 64, cards[i]); u_app(c, 64, " >/dev/null 2>&1");
+            system(c); remounted[i] = 1;
+        }
+        char d[96]; u_cpy(d, cards[i], 96); u_app(d, 96, "/DS1_logs");
+        mkdir(d, 0777);
+        u_app(d, 96, "/"); u_app(d, 96, name);
+        sdf = fopen(d, "w");
+        if (sdf) return 0;
+    }
+    return -1;
+}
+void plat_sd_write(const char *s, int n) { if (sdf && fwrite(s, 1, (unsigned)n, sdf) != (unsigned)n) { fclose(sdf); sdf = 0; plat_log("csv write failed (card removed?)"); } }
+void plat_sd_flush(void) { if (sdf) fflush(sdf); }
+void plat_sd_close(void) { if (sdf) { fclose(sdf); sdf = 0; } }
+int plat_clock(int *d) {
+    long t = time(0); int *tm = localtime(&t);      /* struct tm: sec min hour mday mon year ... */
+    if (!tm || tm[5] + 1900 < 2020) return 0;
+    d[0] = tm[5] + 1900; d[1] = tm[4] + 1; d[2] = tm[3]; d[3] = tm[2]; d[4] = tm[1]; d[5] = tm[0];
+    return 1;
+}
 /* ---- screen switching (daemon mode) ---- */
 #define DMDT "LD_LIBRARY_PATH=/eso/lib:/armle/lib:/root/lib-target IPL_CONFIG_DIR=/etc/eso/production /eso/bin/apps/dmdt "
 #define SHOWN_FLAG "/tmp/ds1gauge.shown"
@@ -170,12 +207,24 @@ static void set_shown(int on, const char *why) {
 
 /* Usage:
  *   ds1gauge <ip> <secs> <log> <stopfile> <results> <cfg>      timed run (GEM test, screen switched by the script)
- *   ds1gauge -d <ip|auto> <log> <stopfile> <results> <cfg>     background service, show/hide by triggers
- *   ds1gauge -t                                                 prints "exec ok" and exits */
+ *   ds1gauge -d <ip|auto> <log> <stopfile> <results> <cfg>     background service, star button (and optional triggers)
+ *   ds1gauge -t                                                 prints "exec ok" and exits
+ *   ds1gauge -K <ip> <secs> <window id> <height>                cluster test: timed run in a window with its own
+ *                                                               displayable id and size (e.g. -77, 298); the
+ *                                                               script declares and switches the context */
 int main(int argc, char **argv) {
     if (argc > 1 && argv[1][0] == '-' && argv[1][1] == 't') { printf("ds1gauge exec ok\n"); return 0; }
-    if (argc > 2 && argv[1][0] == '-' && (argv[1][1] == 'c' || argv[1][1] == 'h' || argv[1][1] == 'i' || argv[1][1] == 'r'))
+    if (argc > 2 && argv[1][0] == '-' && (argv[1][1] == 'c' || argv[1][1] == 'h' || argv[1][1] == 'i' || argv[1][1] == 'r' || argv[1][1] == 'j' || argv[1][1] == 'k' || argv[1][1] == 'l' || argv[1][1] == 'b'))
         return bootedit(argc, argv);            /* boot-script helpers for the install scripts */
+    if (argc > 2 && argv[1][0] == '-' && (argv[1][1] == 'g' || argv[1][1] == 'w' || argv[1][1] == 'n')) {
+        lg = 0; return nettools(argc, argv);    /* read-only HTTP / WebSocket probes */
+    }
+    const char *winId = "-2"; int winH = FB_H;
+    if (argc > 5 && argv[1][0] == '-' && argv[1][1] == 'K') {
+        winId = argv[4]; winH = atoi(argv[5]);
+        if (winH < 100 || winH > FB_H) winH = 298;
+        argv[1] = argv[2]; argv[2] = argv[3]; argc = 3;        /* then a normal timed run: <ip> <secs> */
+    }
     int daemon = argc > 1 && argv[1][0] == '-' && argv[1][1] == 'd';
     int a = daemon ? 2 : 1;
     const char *ip = argc > a ? argv[a] : "10.173.189.12";
@@ -199,8 +248,8 @@ int main(int argc, char **argv) {
     if (!eglChooseConfig(d, cfgAttr, &cfg, 1, &n) || n == 0) { plat_log("no egl config"); return 4; }
     KDWindow *w = kdCreateWindow(d, cfg, 0);
     if (!w) { plat_log("kdCreateWindow failed"); return 5; }
-    int size[2] = {FB_W, FB_H};
-    kdSetWindowPropertycv(w, 0x45, "-2");
+    int size[2] = {FB_W, winH};
+    kdSetWindowPropertycv(w, 0x45, winId);
     kdSetWindowPropertyiv(w, 0x42, size);
     EGLNativeWindowType nw = 0;
     if (kdRealizeWindow(w, &nw)) { plat_log("kdRealizeWindow failed"); kdDestroyWindow(w); return 6; }
@@ -240,12 +289,30 @@ int main(int argc, char **argv) {
     render_init();
     render_frame(0);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, FB_W, FB_H, 0, GL_RGB, GL_UNSIGNED_BYTE, fb);
-    glViewport(0, 0, FB_W, FB_H);
+    glViewport(0, 0, FB_W, winH);
     plat_log("GL ready");
+
+    /* cluster screen: a second, cluster-sized window (displayable -7, not in any context until the
+     * keys add-on switches the cluster to our context). The context is declared once here. */
+    static const float quadCl[] = { -1,-1, 0,(float)CL_H / FB_H,   1,-1, 1,(float)CL_H / FB_H,   -1,1, 0,0,   1,1, 1,0 };
+    KDWindow *w2 = 0; EGLSurface s2 = 0;
+    if (daemon && trig.keys) {
+        w2 = kdCreateWindow(d, cfg, 0);
+        int size2[2] = {FB_W, CL_H};
+        EGLNativeWindowType nw2 = 0;
+        if (w2) { kdSetWindowPropertycv(w2, 0x45, "-7"); kdSetWindowPropertyiv(w2, 0x42, size2); }
+        if (w2 && !kdRealizeWindow(w2, &nw2)) s2 = eglCreateWindowSurface(d, cfg, nw2, 0);
+        if (s2) {
+            char cmd[200] = DMDT "dc "; u_appi(cmd, 200, clusterContext); u_app(cmd, 200, " -7 >/dev/null 2>&1");
+            system(cmd);
+            char l[64] = "cluster window ready, context "; u_appi(l, 64, clusterContext); plat_log(l);
+        } else plat_log("cluster window failed - cluster view off");
+    }
+    int clusterOn = 0; long nextCluster = 0;
     unlink(SHOWN_FLAG);
 
     long t0 = plat_ms(), tFps = t0, nextFrame = t0, tShown = 0, tLastData = t0, tStopCheck = 0;
-    int frames = 0, fps = 0, total = 0;
+    int frames = 0, fps = 0, total = 0, page = 0;
     while (daemon || plat_ms() - t0 < secs * 1000L) {
         long now = plat_ms();
         if (now - tStopCheck >= 500) {
@@ -256,30 +323,56 @@ int main(int argc, char **argv) {
         now = plat_ms();
         int drawNow = !daemon || shown;
         if (daemon) {
+            keys_set_shown(shown); keys_poll();
             int r = core_take_request();
             if (core_connected()) tLastData = now;
-            if (r == 1 || r == 2) {
-                if (r == 1 && shown) set_shown(0, "trigger");
-                else if (!shown) {     /* fresh frame first, then switch the screen */
-                    render_frame(fps);
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, FB_W, FB_H, GL_RGB, GL_UNSIGNED_BYTE, fb);
-                    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); eglSwapBuffers(d, s);
-                    set_shown(1, "trigger"); tShown = now; nextFrame = now + 33;
-                }
-            } else if (r == 3 && shown) set_shown(0, "trigger/gear");
+            Ui u = { shown, page };
+            int act = r ? ui_handle(&u, r) : UI_NONE;
+            if (act == UI_PAGE) {
+                page = u.page; nextFrame = now; plat_log("page");
+                if (pageList[page] == PAGE_CODES) core_dtc_read();
+            } else if (act == UI_SHOW) {
+                page = u.page;                             /* fresh frame first, then switch the screen */
+                if (pageList[page] == PAGE_CODES) core_dtc_read();
+                render_page(page, fps);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, FB_W, FB_H, GL_RGB, GL_UNSIGNED_BYTE, fb);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); eglSwapBuffers(d, s);
+                set_shown(1, "trigger"); tShown = now; nextFrame = now + 33;
+            } else if (act == UI_HIDE) set_shown(0, r == REQ_MMI_KEY ? "MMI key" : "trigger");
+            else if (act == UI_CLUSTER) {
+                if (clusterOn) { clusterOn = 0; keys_set_cluster(0); }
+                else if (s2 && keys_connected()) { clusterOn = 1; nextCluster = now; keys_set_cluster(1); }
+                else plat_log("cluster: not available (keys add-on not connected)");
+            }
+            if (clusterOn && trig.hideNoDataS > 0 && now - tLastData > trig.hideNoDataS * 1000L) { clusterOn = 0; keys_set_cluster(0); plat_log("cluster: no DS1 data"); }
+            if (clusterOn && now >= nextCluster) {          /* cluster page at about 15 fps */
+                eglMakeCurrent(d, s2, s2, c);
+                glViewport(0, 0, FB_W, CL_H);
+                render_cluster();
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, FB_W, CL_H, GL_RGB, GL_UNSIGNED_BYTE, fb);
+                glVertexAttribPointer(0, 2, GL_FLOAT, 0, 16, quadCl);
+                glVertexAttribPointer(1, 2, GL_FLOAT, 0, 16, quadCl + 2);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+                eglSwapBuffers(d, s2);
+                eglMakeCurrent(d, s, s, c);
+                glViewport(0, 0, FB_W, FB_H);
+                glVertexAttribPointer(0, 2, GL_FLOAT, 0, 16, quad);
+                glVertexAttribPointer(1, 2, GL_FLOAT, 0, 16, quad + 2);
+                nextCluster += 66; if (nextCluster < now) nextCluster = now + 66;
+            }
             if (shown && trig.hideNoDataS > 0 && now - tLastData > trig.hideNoDataS * 1000L) set_shown(0, "no DS1 data");
             if (shown && trig.autoHideMin > 0 && now - tShown > trig.autoHideMin * 60000L) set_shown(0, "auto-hide time");
             drawNow = shown;
         }
         if (drawNow && now >= nextFrame) {
-            render_frame(fps);
+            render_page(page, fps);
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, FB_W, FB_H, GL_RGB, GL_UNSIGNED_BYTE, fb);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             eglSwapBuffers(d, s);
             frames++; total++;
             nextFrame += 33; if (nextFrame < now) nextFrame = now + 33;
         } else {
-            struct timespec ts = {0, drawNow ? 3000000 : 10000000}; nanosleep(&ts, 0);
+            struct timespec ts = {0, (drawNow || clusterOn) ? 3000000 : 10000000}; nanosleep(&ts, 0);
         }
         if (now - tFps >= 1000) {
             fps = frames; frames = 0; tFps = now;
@@ -288,7 +381,11 @@ int main(int argc, char **argv) {
             }
         }
     }
+    logger_end("exit");
     if (daemon) set_shown(0, "exit");
+    if (clusterOn) { keys_set_cluster(0); keys_poll(); }     /* map back (the add-on also does this if we stop) */
+    if (s2) eglDestroySurface(d, s2);
+    if (w2) kdDestroyWindow(w2);
     core_shutdown();
     eglMakeCurrent(d, 0, 0, 0);
     eglDestroyContext(d, c); eglDestroySurface(d, s);
