@@ -43,6 +43,15 @@ class Link {
         }
     }
 
+    /** any status line for the gauge (car data); never blocks */
+    void line(String l) {
+        if (client == null) return;
+        synchronized (queue) {
+            if (queue.size() < 200) queue.addElement(new StringBuffer(l).append('\n').toString());
+            queue.notifyAll();
+        }
+    }
+
     void close() {
         closed = true;
         try { if (server != null) server.close(); } catch (Throwable e) { }
@@ -68,6 +77,7 @@ class Link {
             client = s;
             Log.p("gauge connected");
             startWriter(s);
+            try { CarData.resend(); } catch (Throwable e) { }
             Thread r = new Thread("ds1keys-reader") {
                 public void run() {
                     read(s);

@@ -45,6 +45,7 @@ static int num(const char **s) {
 }
 
 static void handle_line(const char *l) {
+    if (health_line(l)) return;
     if (!(l[0] == 'k' && l[1] == 'e' && l[2] == 'y' && l[3] == ' ')) return;
     const char *p = l + 4;
     int id = num(&p), src = num(&p), code = num(&p), dir = num(&p);

@@ -117,10 +117,15 @@ The DS1 accepts only one client at a time. While the service is running, the DS1
 | `mmi_keys` | `1` | `1` = use the keys add-on: star = show / hide, knob turn = page, knob press = page action. `0` = off (the add-on then passes every key to the menu). |
 | `hide_on_mmi_keys` | `1` | `1` = MENU, BACK, the corner keys and other MMI keys hide the gauge (the menu still gets the key). `0` = only the star button hides it. The volume knob and steering-wheel keys never hide it. |
 | `star_hold_ms` | `800` | How long the star button must be held to switch the cluster view (300–3000). |
-| `cluster` | `boost,oil,coolant,iat,knock,lambda` | Cluster view items, in order; the first is shown large (boost with a bar and its peak). Up to 7 of: `boost`, `oil`, `coolant`, `iat`, `knock`, `lambda`, `rpm`, `timing`, `speed`, `pedal`, `ethanol`, `power`. |
-| `cluster_edge_top` | `30` | Cluster page shape: where the dial ring's edge is at the top of the picture, in pixels from the side (the picture is 800 px wide). |
-| `cluster_edge_bottom` | `168` | Same at the bottom. The page edge is a circular curve through both points; a smaller top / larger bottom gives more curve. Tune these for other clusters. |
-| `cluster_right_extra` | `10` | How many pixels more the right ring covers than the left one. |
+| `cluster_left` | `boost` | Curved, segmented bar along the left (rev counter) ring, filling from the bottom: `boost`, `iat`, `oil`, `coolant`, `lambda`, `rpm`, `knock`, `pedal`, `speed`, `timing`, `ethanol`, `slip`, `power` or `none`. Its value shows in the panel's top-left corner. |
+| `cluster_right` | `iat` | Same along the right (speedometer) ring; value top right. |
+| `cluster` | `oil,coolant,knock,lambda,battery,slip` | Tiles under the panel, in order, up to 6 of: `boost`, `oil`, `coolant`, `iat`, `knock`, `lambda`, `rpm`, `timing`, `speed`, `pedal`, `ethanol`, `power`, `oillevel`, `slip`, `battery`. `battery` shows volts (green while charging, 13.0–15.0 V); for a minute after each start its label shows the lowest voltage while cranking (above 10 V healthy, below 9.6 V weak). |
+| *(logo)* | — | Put your own image as `logo.bmp` in `mod/ds1gauge_install/` and run the installer: it is shown in the middle of the cluster panel, scaled to fit 300 × 100. Uncompressed 24-bit BMP (pure black counts as transparent) or 32-bit BMP with transparency. Without a logo the middle shows the left bar's value large. |
+| `cluster_ring_x`, `cluster_ring_y`, `cluster_ring_r` | `-166`, `266`, `341` | Cluster page shape: in the page's own pixels (800 × 298) the left dial ring's edge is a circle with this centre and radius; the side bars and tiles follow it. Measured for an S6 C7.5. |
+| `cluster_right_extra` | `0` | How many pixels more the right ring covers than the left one. |
+| `cluster_bottom` | `290` | The tiles run down to this row. The cluster draws the street name over the middle of rows 257–298, so the values are placed above it. |
+| `shift_start_rpm` | `5200` | Shift light on the cluster page: the lights start here (green → amber → red). |
+| `shift_rpm` | `6400` | All lights red and flashing from here. `0` turns the shift light off. |
 | `cluster_context` | `98` | Display-manager context number for the cluster view (77–127). Leave as is unless it clashes with something. |
 | `key_port` | `31339` | Port of the add-on's loopback link. Leave as is. |
 
@@ -148,3 +153,23 @@ The service logs every change of the stalk, S-position and gear channels. Lines 
 1. Engine running, gauges installed. Move the stalk in each direction one at a time, a few seconds apart, and note the order. Do the same with the gear lever (P, R, N, D, S).
 2. Run the install script again. It copies the logs to `mod/ds1gauge_install/logs/ds1gauge_log.txt`.
 3. Match the values to your movements. A good choice for `trigger_key` is **cancel** (push away / pull toward you, depending on the stalk). Cancelling cruise twice is always harmless.
+
+## Health: knock hold, clutch slip, oil level
+
+| Key | Default | Meaning |
+|---|---|---|
+| `knock_min_rpm` | `3000` | After a full-throttle run (pedal ≥ 85 %), the knock tile shows the worst knock correction of that run and its rpm, e.g. `-3.8 @5664`. Corrections below this rpm are left out, since low-rpm corrections are usually harmless. Green under 1.5°, amber to 2.9°, red beyond. |
+| `knock_hold_s` | `10` | How long that value stays after the run (the TIMING badge comes back afterwards). |
+| `oil_level_max` | `100` | The oil level value from the car that fills the oil level graph (horizontal, MIN to MAX). |
+| `turbo_low_bar` | `0.07` | Turbo check: a bank this far below the boost target (bar, averaged over the pull) shows **BOOST LOW**. |
+| `turbo_under_bar` | `0.15` | … this far below shows **UNDERBOOST**. |
+| `turbo_bank_bar` | `0.08` | The two turbos more than this apart shows **BANKS DIFFER**. |
+| `slip_warn_pct` | `3` | The RPM tile shows the gear and clutch slip (`G4  SLIP 0.3%`); red when slip is above this under load (pedal ≥ 50 %). |
+
+**Clutch slip** is engine rpm compared with road speed in the current gear (the ECU's `gangi`). Road speed comes from the wheel sensors, so wheelspin moves both together and doesn't look like slip. Each gear's normal ratio is learned while cruising (light throttle, steady speed), so give it a few minutes of normal driving after each restart before trusting small numbers.
+
+**Oil level** comes from the menu software (with the keys add-on: level and status such as `ENG. RUNNING`, `CHECK OIL`) and from the ECU through the DS1 (`Oil_lvl`, raw). Audi measures oil level with a warm engine; while it runs the MMI may only show the last measured value.
+
+**Turbo check (dyno page, TURBO tile).** During each full-throttle pull, the boost of each turbo (`pvdg1_w`, `pvdg2_w`: pressure before the throttle, bank 1 / bank 2) is compared with the ECU's target (`pvds_w`), above 3000 rpm, after 0.8 s to spool, and only while at least 0.3 bar is asked for. The tile shows the weaker bank's average deviation, the verdict, both banks and the highest wastegate duty (`tvldste_w`), plus bars for the last 10 pulls (oldest left). A bank well below target while the wastegate is near 100 % points at that turbo or a boost leak on its side. Each pull is added to `/mnt/ota/ds1gauge/turbo.txt` with date and time, so the record survives restarts.
+
+**Dated log files.** With the keys add-on, the gauge gets the car's own clock from the menu software and names logs `ds1_YYYYMMDD_HHMMSS.csv`. Without it (or before the clock has arrived) files are numbered `ds1_0001.csv`, `ds1_0002.csv`, …; they never overwrite each other.

@@ -97,10 +97,11 @@ const char *u_speedName(void) { return units.mph ? "MPH" : "KM/H"; }
 double u_power(double hp) { return units.power == 2 ? hp * 0.745700 : (units.power == 1 ? hp * 1.013869 : hp); }
 const char *u_powerName(void) { return units.power == 2 ? "KW" : (units.power == 1 ? "PS" : "HP"); }
 int pageList[PAGE_KINDS] = { PAGE_GAUGES, PAGE_DYNO, PAGE_RUNS, PAGE_CODES }, nPages = 4;
-int clusterList[CLUSTER_MAX] = { CL_BOOST, CL_OIL, CL_COOLANT, CL_IAT, CL_KNOCK, CL_LAMBDA }, nCluster = 6, clusterContext = 98;
-int clusterEdgeTop = 30, clusterEdgeBottom = 168, clusterRightExtra = 10;
+int clusterList[CLUSTER_MAX] = { CL_OIL, CL_COOLANT, CL_KNOCK, CL_LAMBDA, CL_BATTERY, CL_SLIP }, nCluster = 6, clusterContext = 98;
+int clusterLeft = CL_BOOST, clusterRight = CL_IAT;
+int clusterRingX = -166, clusterRingY = 266, clusterRingR = 341, clusterRightExtra = 0, clusterBottom = 290, oilLevelMax = 100;
 static const char *CL_NAMES[CL_KINDS] = { "boost", "oil", "coolant", "iat", "knock", "lambda", "rpm", "timing", "speed",
-                                          "pedal", "ethanol", "power" };
+                                          "pedal", "ethanol", "power", "oillevel", "slip", "battery" };
 int core_cluster_kind(const char *n) {
     for (int k = 0; k < CL_KINDS; k++) {
         const char *a = CL_NAMES[k], *b = n; while (*a && *a == *b) { a++; b++; }
@@ -156,7 +157,9 @@ void core_config(const char *t) {
             if (n) nPages = n;
         }
     }
-    {   /* cluster=boost,oil,coolant,iat,knock,lambda (first one large; up to 7) */
+    {   char w[32]; cfg_word(t, "cluster_left", w, 32); if (w[0]) clusterLeft = (w[0] == 'n' && w[1] == 'o') ? -1 : core_cluster_kind(w);
+        cfg_word(t, "cluster_right", w, 32); if (w[0]) clusterRight = (w[0] == 'n' && w[1] == 'o') ? -1 : core_cluster_kind(w); }
+    {   /* cluster=oil,coolant,knock,lambda,oillevel,slip (tiles under the panel; up to 6) */
         char cl[128]; cfg_word(t, "cluster", cl, 128);
         if (cl[0]) {
             int n = 0; const char *p = cl;
@@ -207,8 +210,19 @@ void core_config(const char *t) {
         else if (seq(key, "key_port") && v > 0 && v < 65536) trig.keyPort = (int)v;
         else if (seq(key, "star_hold_ms") && v >= 300 && v <= 3000) trig.starHoldMs = (int)v;
         else if (seq(key, "cluster_context") && v >= 77 && v <= 127) clusterContext = (int)v;
-        else if (seq(key, "cluster_edge_top") && v >= 0 && v <= 300) clusterEdgeTop = (int)v;
-        else if (seq(key, "cluster_edge_bottom") && v >= 0 && v <= 300) clusterEdgeBottom = (int)v;
+        else if (seq(key, "knock_min_rpm") && v >= 0 && v <= 9000) knockMinRpm = (int)v;
+        else if (seq(key, "knock_hold_s") && v >= 0 && v <= 120) knockHoldS = (int)v;
+        else if (seq(key, "slip_warn_pct") && v > 0 && v <= 50) slipWarnPct = v;
+        else if (seq(key, "turbo_low_bar") && v > 0 && v <= 2) turboLowBar = v;
+        else if (seq(key, "turbo_under_bar") && v > 0 && v <= 2) turboUnderBar = v;
+        else if (seq(key, "turbo_bank_bar") && v > 0 && v <= 2) turboBankBar = v;
+        else if (seq(key, "shift_rpm") && v >= 0 && v <= 9000) shiftRpm = (int)v;
+        else if (seq(key, "shift_start_rpm") && v >= 0 && v <= 9000) shiftStartRpm = (int)v;
+        else if (seq(key, "cluster_ring_x") && v >= -2000 && v <= 400) clusterRingX = (int)v;
+        else if (seq(key, "cluster_ring_y") && v >= -2000 && v <= 2000) clusterRingY = (int)v;
+        else if (seq(key, "cluster_ring_r") && v >= 50 && v <= 3000) clusterRingR = (int)v;
+        else if (seq(key, "oil_level_max") && v > 0 && v <= 10000) oilLevelMax = (int)v;
+        else if (seq(key, "cluster_bottom") && v >= 200 && v <= 298) clusterBottom = (int)v;
         else if (seq(key, "cluster_right_extra") && v >= -50 && v <= 50) clusterRightExtra = (int)v;
         else if (seq(key, "hide_on_mmi_keys")) trig.hideOnMmiKeys = (int)v;
     }
@@ -235,6 +249,7 @@ void core_config(const char *t) {
     u_app(tl, 160, ", blip "); u_appi(tl, 160, trig.blip); u_app(tl, 160, ", hide_gear "); u_appi(tl, 160, trig.hideGear);
     u_app(tl, 160, ", show_sport "); u_appi(tl, 160, trig.showSport);
     plat_log(tl);
+    health_load();
 }
 
 /* ======================= channel layout ======================= */
@@ -250,11 +265,12 @@ static int rasterLen[MAX_RASTER];
 
 enum { V_PSRG, V_PU, V_RPM, V_L1, V_L2, V_IAT, V_CLT, V_OIL, V_ETH, V_IGN, V_PED,
        V_WFL, V_WFR, V_WRL, V_CRC, V_SPORT, V_GEAR,
-       V_K1, V_K2, V_K3, V_K4, V_K5, V_K6, V_K7, V_K8, V_COUNT };
+       V_K1, V_K2, V_K3, V_K4, V_K5, V_K6, V_K7, V_K8, V_OILLVL, V_PVDS, V_PB1, V_PB2, V_WGDC, V_BATT, V_COUNT };
 static const char *wanted[V_COUNT] = { "psrg_w", "pu_w", "nmot_w", "lamsoni_w", "lamsoni2_w", "tans", "tmot",
     "toel", "ethanolpercent", "zwist", "wped_w", "VehV_vWhlFrtL", "VehV_vWhlFrtR", "VehV_vWhlRrL",
     "CrC_stKey", "DrvPrgSwt_stSportLvr_mp", "gangi",
-    "wkrv", "wkrv_2", "wkrv_3", "wkrv_4", "wkrv_5", "wkrv_6", "wkrv_7", "wkrv_8" };
+    "wkrv", "wkrv_2", "wkrv_3", "wkrv_4", "wkrv_5", "wkrv_6", "wkrv_7", "wkrv_8", "Oil_lvl",
+    "pvds_w", "pvdg1_w", "pvdg2_w", "tvldste_w", "ubsq" };
 static int widx[V_COUNT];
 
 static int field(const char *obj, int ol, const char *key, char *out, int max) {
@@ -326,7 +342,8 @@ static void update_live(void) {
     double lam = u_isnan(l2) ? l1 : (l1 > l2 ? l1 : l2);      /* leaner bank */
     if (!u_isnan(lam) && lam > 1.99) lam = 1.99;
     live.lambda = lam;
-    live.iat = val(V_IAT); live.coolant = val(V_CLT); live.oil = val(V_OIL);
+    live.iat = val(V_IAT); live.coolant = val(V_CLT); live.oil = val(V_OIL); live.oilLevelEcu = val(V_OILLVL);
+    live.boostTgtHpa = val(V_PVDS); live.boostB1Hpa = val(V_PB1); live.boostB2Hpa = val(V_PB2); live.wgdc = val(V_WGDC); live.ambientHpa = val(V_PU); live.battery = val(V_BATT);
     live.ethanol = val(V_ETH); live.timing = val(V_IGN); live.pedal = val(V_PED);
     double k = u_nan();
     for (int i = V_K1; i <= V_K8; i++) { double v = val(i); if (!u_isnan(v) && (u_isnan(k) || v < k)) k = v; }
@@ -635,6 +652,7 @@ static void handle_message(int op, unsigned char *p, int n) {
                 if (r == 1) {   /* fast raster: feed the performance timers with the DS1 timestamp */
                     unsigned ts = p[1] | (p[2] << 8) | (p[3] << 16) | ((unsigned)p[4] << 24);
                     perf_sample(ts / 1000.0, live.speedKmh, live.pedal, live.rpm, live.boostBar);
+                    health_sample();
                     logger_sample(ts / 1000.0);
                 }
             }
@@ -672,11 +690,13 @@ static void ws_parse(void) {
 static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 void core_init(const char *ip) {
+    health_init();
     u_cpy(ds1ip, ip, 64);
     for (int w = 0; w < V_COUNT; w++) widx[w] = -1;
     double n = u_nan();
     live.boostBar = live.rpm = live.lambda = live.iat = live.coolant = live.oil = n;
-    live.ethanol = live.timing = live.knock = live.speedKmh = live.pedal = n;
+    live.ethanol = live.timing = live.knock = live.speedKmh = live.pedal = live.oilLevelEcu = live.battery = n;
+    live.boostTgtHpa = live.boostB1Hpa = live.boostB2Hpa = live.wgdc = live.ambientHpa = n;
     tNextTry = 0; tFpsStart = plat_ms();
     perf_init();
 }

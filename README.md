@@ -14,7 +14,9 @@ Live Dyno Spectrum DS1 data on the factory MMI screen of the Audi C7.5 S6/A6, an
 |---|---|
 | ![Fault codes page](docs/images/codes.png) | ![Cluster view](docs/images/cluster.png) |
 
-<sub>Screens rendered from simulated test data (the simulated car makes constant power, so its dyno line is flat). Units are a setting: km/h or mph, bar or psi, °C or °F, lambda or AFR.</sub>
+![Cluster view in the car](docs/images/cluster_car.jpg)
+
+<sub>Screens rendered from simulated test data; the car picture shows the cluster layout on an S6 C7.5 (the street name or "offroad" is the cluster's own overlay). Units are a setting: km/h or mph, bar or psi, °C or °F, lambda or AFR.</sub>
 
 [![Buy me a beer on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/alexander45637)
 
@@ -32,11 +34,13 @@ If you find it useful, you can buy me a beer. It's completely optional, and the 
 - **Units:** metric or US (`units=imperial`), or mixed: km/h or mph, bar or psi, °C or °F, lambda or AFR.
 - **Dyno page:** wheel power against rpm for the last and the best pull, with peak, rpm and boost.
 - **Runs page:** history of timer runs and pulls with your bests.
+- **Turbo check:** every full-throttle pull compares each of the two turbos with the ECU's boost target, with a running record on the dyno page.
+- **Health:** clutch slip on the RPM tile, the worst knock of each full-throttle run held for a few seconds, the oil level, and battery voltage with the dip while cranking (cluster).
 - **Fault codes page:** reads the engine's stored fault codes through the DS1, standing still. You can clear them with two presses of the MMI knob.
-- **CSV logging to the SD card:** one file per drive, either the gauge values or every DS1 channel, at up to 100 rows per second.
+- **CSV logging to the SD card:** one file per drive, named with the date and time from the car's clock, either the gauge values or every DS1 channel, at up to 100 rows per second.
 - **Wheel horsepower estimate:** worked out from acceleration, car mass, aero drag and rolling resistance during a full-throttle pull. Live value and peak.
 - **Runs in the background:** starts with the MMI at every boot. After installing, you don't need the green menu or an SD card.
-- **Cluster view:** the screen between the dials can show your own selection of live values (boost large, plus temperatures, knock, lambda, …) in place of the navigation map, shaped to fit between the dial rings. Hold the star button to switch. Needs the keys add-on.
+- **Cluster view:** the screen between the dials can show your own selection of live values in place of the navigation map: curved, segmented bars along both dial rings (boost and intake air by default), a big value or your own logo in the middle, a shift light along the top, and up to six tiles (temperatures, knock, lambda, battery, clutch slip, …). Hold the star button to switch. Needs the keys add-on.
 - **Star button and MMI knob:** the steering-wheel star button shows and hides the gauge; turning the MMI knob changes page and pressing it runs the page's action. While the gauge is shown the hidden menu doesn't react to the knob. MENU or BACK takes you straight back to the menu. It hides by itself about 15 s after the engine stops (the DS1 goes quiet).
 - **Off switch:** put an empty file called `ds1gauge_off` on the SD card and it won't start at the next boot.
 

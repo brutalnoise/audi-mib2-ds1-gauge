@@ -13,6 +13,9 @@ void plat_close(int h);
 long plat_ms(void);                                    /* monotonic milliseconds */
 void plat_log(const char *s);
 void plat_append(const char *line);                    /* append one line to the results file */
+void plat_data_append(const char *name, const char *line);   /* append a line to <data dir>/<name> */
+int  plat_data_read(const char *name, char *buf, int max);    /* whole file, 0-terminated; bytes read or -1 */
+int  plat_logo_read(unsigned char *buf, int max);             /* the cluster logo (logo.bmp); bytes or -1 */
 unsigned plat_rand(void);
 
 /* ---- shared helpers (util in core.c) ---- */
@@ -31,10 +34,35 @@ double u_atan2(double y, double x);
 /* ---- live values (decoded, NaN when unknown) ---- */
 typedef struct {
     double boostBar, rpm, lambda, iat, coolant, oil, ethanol, timing, knock;
-    double speedKmh, pedal;
+    double speedKmh, pedal, oilLevelEcu, battery;                   /* battery: ubsq, volts */
+    double boostTgtHpa, boostB1Hpa, boostB2Hpa, wgdc, ambientHpa;   /* pvds_w, pvdg1_w, pvdg2_w, tvldste_w, pu_w */     /* oilLevelEcu: the ECU's Oil_lvl through the DS1 (raw) */
     int ds1Fps, connected;
 } Live;
 extern Live live;
+
+/* ---- health.c: knock hold, clutch slip, car data from the keys add-on ---- */
+typedef struct {
+    double knockWorst, knockWorstRpm; int knockShown, wot;   /* worst knock above knock_min_rpm in the last full-throttle run */
+    int gear; double slipPct;                                 /* estimated gear, clutch slip in % (NaN = unknown) */
+    int oilLevel, oilWarn, oilSystem;                         /* from the menu software; -1 = no data */
+    double batRest, batCrank; long tCrank;                                 /* battery: volts before the last start, lowest while cranking (NaN = not seen) */
+    double gpsSpeed, gpsHeight, gpsHdop; int gpsSats, gpsState; long tGps;   /* raw GPS values */
+} Health;
+/* turbo check: one entry per full-throttle pull (deviations in bar, actual - target) */
+#define TURBO_N 10
+typedef struct { double target, dev1, dev2, wgMax, rpmFrom, rpmTo; int verdict; char when[20]; } TurboPull;
+enum { TURBO_OK, TURBO_LOW, TURBO_UNDER, TURBO_BANKS };
+extern TurboPull turboHist[TURBO_N]; extern int turboN;   /* newest first */
+extern double turboLowBar, turboUnderBar, turboBankBar;
+int  core_clock(int *d);               /* real date/time (from the car's clock via the add-on, else the MMI's); 1 = valid */
+void health_load(void);                /* read the saved turbo record */
+extern Health health;
+extern int knockMinRpm, knockHoldS, shiftRpm, shiftStartRpm;
+extern double slipWarnPct;
+void health_init(void);
+void health_sample(void);
+int  health_line(const char *l);       /* a car-data line from the add-on; 1 = handled */
+const char *health_oil_text(void);
 
 /* ---- performance results ---- */
 #define DYNO_BINS 90                        /* 0..9000 rpm in 100 rpm steps */
@@ -101,10 +129,12 @@ extern int pageList[PAGE_KINDS], nPages;
 
 /* ---- cluster screen (between the dials): items in order; the first one is shown large ---- */
 enum { CL_BOOST, CL_OIL, CL_COOLANT, CL_IAT, CL_KNOCK, CL_LAMBDA, CL_RPM, CL_TIMING, CL_SPEED, CL_PEDAL,
-       CL_ETHANOL, CL_POWER, CL_KINDS };
-#define CLUSTER_MAX 7
+       CL_ETHANOL, CL_POWER, CL_OILLEVEL, CL_SLIP, CL_BATTERY, CL_KINDS };
+#define CLUSTER_MAX 6
 extern int clusterList[CLUSTER_MAX], nCluster, clusterContext;
-extern int clusterEdgeTop, clusterEdgeBottom, clusterRightExtra;   /* visible area between the dial rings */
+extern int clusterLeft, clusterRight;   /* items of the curved side bars (CL_*, -1 = none) */
+extern int clusterRingX, clusterRingY, clusterRingR, clusterRightExtra, clusterBottom;   /* visible area between the dial rings */   /* visible area between the dial rings */
+extern int oilLevelMax;                 /* oil level value that fills the graph */
 int core_cluster_kind(const char *name);   /* "oil" -> CL_OIL, -1 unknown */
 
 /* ---- CSV logging (logger.c; files on the SD card) ---- */
@@ -118,9 +148,14 @@ const char *core_chan_name(int k);
 double core_chan_val(int k);
 /* platform: SD card files */
 int  plat_sd_open(const char *name);              /* opens <SD>/DS1_logs/<name> for writing; 0 ok */
+int  plat_sd_exists(const char *name);   /* DS1_logs/<name> exists on a card */
 void plat_sd_write(const char *s, int n);
 void plat_sd_flush(void);
 void plat_sd_close(void);
+int  plat_sd_rename(const char *name);            /* the open log gets this name (closed, renamed, reopened); 0 ok */
+void plat_sd_stamp(long epoch);                   /* "date modified" of the last log file (local wall time as seconds) */
+long core_epoch(const int *ymdhms);              /* wall time -> seconds since 1970 (no time zone) */
+void core_from_epoch(long e, int *ymdhms);
 int  plat_clock(int *ymdhms);                     /* local date/time; 0 if the clock looks unset */
 
 /* ---- show/hide triggers (daemon mode) ---- */

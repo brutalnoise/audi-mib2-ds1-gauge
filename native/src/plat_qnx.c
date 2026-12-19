@@ -84,6 +84,27 @@ static long logBytes = 0;
 #define LOG_MAX 200000
 static const char *resultsPath = "/tmp/ds1_results.txt";
 void plat_append(const char *l) { FILE *f = fopen(resultsPath, "a"); if (f) { fprintf(f, "%s\n", l); fclose(f); } }
+/* data files live next to the results file (e.g. /mnt/ota/ds1gauge/) */
+static void data_path(const char *name, char *p, int max) {
+    u_cpy(p, resultsPath, max);
+    int k = u_len(p); while (k > 0 && p[k - 1] != '/') k--;
+    p[k] = 0; u_app(p, max, name);
+}
+void plat_data_append(const char *name, const char *l) {
+    char p[160]; data_path(name, p, 160);
+    FILE *f = fopen(p, "a"); if (f) { fprintf(f, "%s\n", l); fclose(f); }
+}
+int plat_logo_read(unsigned char *buf, int max) {
+    FILE *f = fopen("/mnt/app/ds1gauge/logo.bmp", "r"); if (!f) return -1;
+    int n = (int)fread(buf, 1, max, f); fclose(f); return n;
+}
+int plat_data_read(const char *name, char *buf, int max) {
+    char p[160]; data_path(name, p, 160);
+    FILE *f = fopen(p, "r"); if (!f) return -1;
+    int n = (int)fread(buf, 1, max - 1, f); fclose(f);
+    if (n < 0) n = 0; buf[n] = 0;
+    return n;
+}
 void plat_log(const char *s) {
     if (!lg) return;
     if (logBytes > LOG_MAX) {               /* keep one old log, never grow without limit */
@@ -167,6 +188,17 @@ unsigned fwrite(const void *, unsigned, unsigned, FILE *);
 
 /* ---- SD card files (CSV logs) ---- */
 static FILE *sdf;
+static char sdPath[128];
+struct utimbuf { long actime; long modtime; };
+int utime(const char *, const struct utimbuf *); int rename(const char *, const char *);
+int plat_sd_exists(const char *name) {
+    static const char *cards[2] = { "/fs/sda0", "/fs/sdb0" };
+    for (int i = 0; i < 2; i++) {
+        char d[96]; u_cpy(d, cards[i], 96); u_app(d, 96, "/DS1_logs/"); u_app(d, 96, name);
+        if (access(d, 0) == 0) return 1;
+    }
+    return 0;
+}
 int plat_sd_open(const char *name) {
     static const char *cards[2] = { "/fs/sda0", "/fs/sdb0" };
     static int remounted[2];
@@ -180,13 +212,25 @@ int plat_sd_open(const char *name) {
         mkdir(d, 0777);
         u_app(d, 96, "/"); u_app(d, 96, name);
         sdf = fopen(d, "w");
-        if (sdf) return 0;
+        if (sdf) { u_cpy(sdPath, d, 128); return 0; }
     }
     return -1;
 }
 void plat_sd_write(const char *s, int n) { if (sdf && fwrite(s, 1, (unsigned)n, sdf) != (unsigned)n) { fclose(sdf); sdf = 0; plat_log("csv write failed (card removed?)"); } }
 void plat_sd_flush(void) { if (sdf) fflush(sdf); }
 void plat_sd_close(void) { if (sdf) { fclose(sdf); sdf = 0; } }
+int plat_sd_rename(const char *name) {
+    if (!sdf || !sdPath[0]) return -1;
+    char n[128]; u_cpy(n, sdPath, 128);
+    int i = u_len(n); while (i > 0 && n[i - 1] != '/') i--;
+    n[i] = 0; u_app(n, 128, name);
+    fclose(sdf);
+    int ok = rename(sdPath, n) == 0;
+    if (ok) u_cpy(sdPath, n, 128);
+    sdf = fopen(sdPath, "a");
+    return ok && sdf ? 0 : -1;
+}
+void plat_sd_stamp(long e) { if (sdPath[0] && e > 0) { struct utimbuf u; u.actime = u.modtime = e; utime(sdPath, &u); } }
 int plat_clock(int *d) {
     long t = time(0); int *tm = localtime(&t);      /* struct tm: sec min hour mday mon year ... */
     if (!tm || tm[5] + 1900 < 2020) return 0;

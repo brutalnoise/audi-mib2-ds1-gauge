@@ -1,5 +1,6 @@
 /* Linux host test harness: real sockets, writes frames as PPM. */
 #include <stdio.h>
+#include <utime.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -34,15 +35,28 @@ static void save(const char *path) { FILE *f = fopen(path, "wb"); fprintf(f, "P6
 /* SD card = ./DS1_logs on the PC */
 #include <sys/stat.h>
 static FILE *sdf;
+static char sdPath[160];
+void plat_data_append(const char *name, const char *l) { FILE *f = fopen(name, "a"); if (f) { fprintf(f, "%s\n", l); fclose(f); } }
+int plat_data_read(const char *name, char *buf, int max) { FILE *f = fopen(name, "r"); if (!f) return -1; int n = (int)fread(buf, 1, max - 1, f); fclose(f); buf[n < 0 ? 0 : n] = 0; return n; }
+int plat_logo_read(unsigned char *buf, int max) { FILE *f = fopen("logo.bmp", "rb"); if (!f) return -1; int n = (int)fread(buf, 1, max, f); fclose(f); return n; }
+int plat_sd_exists(const char *name) { char p[160]; snprintf(p, sizeof p, "DS1_logs/%s", name); return access(p, 0) == 0; }
 int plat_sd_open(const char *name) {
     mkdir("DS1_logs", 0777);
     char p[160]; snprintf(p, sizeof p, "DS1_logs/%s", name);
-    sdf = fopen(p, "w"); return sdf ? 0 : -1;
+    sdf = fopen(p, "w"); if (sdf) snprintf(sdPath, sizeof sdPath, "%s", p); return sdf ? 0 : -1;
 }
 void plat_sd_write(const char *s, int n) { if (sdf) fwrite(s, 1, n, sdf); }
 void plat_sd_flush(void) { if (sdf) fflush(sdf); }
 void plat_sd_close(void) { if (sdf) fclose(sdf); sdf = 0; }
+int plat_sd_rename(const char *name) {
+    if (!sdf) return -1;
+    char n[160]; snprintf(n, sizeof n, "DS1_logs/%s", name);
+    fclose(sdf); int ok = rename(sdPath, n) == 0; if (ok) snprintf(sdPath, sizeof sdPath, "%s", n);
+    sdf = fopen(sdPath, "a"); return ok && sdf ? 0 : -1;
+}
+void plat_sd_stamp(long e) { if (sdPath[0] && e > 0) { struct utimbuf u; u.actime = u.modtime = (time_t)e; utime(sdPath, &u); } }
 int plat_clock(int *d) {
+    if (getenv("DS1NOCLOCK")) return 0;               /* behave like the MMI (clock not set) */
     time_t t = time(0); struct tm *tm = localtime(&t);
     d[0] = tm->tm_year + 1900; d[1] = tm->tm_mon + 1; d[2] = tm->tm_mday; d[3] = tm->tm_hour; d[4] = tm->tm_min; d[5] = tm->tm_sec;
     return 1;

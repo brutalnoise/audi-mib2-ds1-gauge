@@ -59,9 +59,10 @@ static void disc(double cx, double cy, double r, int rgb) {
 }
 
 /* ---------------- text ---------------- */
-static short gidx[4][256];
-static const Font *FONTS[4] = { &F_LABEL, &F_SMALL, &F_VALUE, &F_BIG };
-static int fontNo(const Font *f) { for (int i = 0; i < 4; i++) if (FONTS[i] == f) return i; return 0; }
+#define NFONTS 6
+static short gidx[NFONTS][256];
+static const Font *FONTS[NFONTS] = { &F_LABEL, &F_SMALL, &F_VALUE, &F_BIG, &F_CLVAL, &F_CLBIG };
+static int fontNo(const Font *f) { for (int i = 0; i < NFONTS; i++) if (FONTS[i] == f) return i; return 0; }
 static const Glyph *glyph(const Font *f, unsigned char c) {
     int i = gidx[fontNo(f)][c]; return i < 0 ? 0 : &f->g[i];
 }
@@ -173,31 +174,42 @@ static void tile_bg(Box b, const char *label) {
 static double peakBoost = -9;                  /* shared by the gauges page and the cluster */
 
 /* ======================= cluster screen (800 x 298, between the dials) ======================= */
-/* The dial rings cover the sides of the picture. The visible edge is modelled as a circle
- * through (cluster_edge_top, row 0) and (cluster_edge_bottom, row 280) with its centre on row
- * 300 (both rings mirror each other; the right one covers cluster_right_extra pixels more).
- * clE[y] = first visible x on row y; tiles and the boost bar follow it. Defaults from photos. */
+/* The dial rings, and the black bezel along them, cover the sides of the picture. Seen in the
+ * picture's own pixels that edge is a circle concentric with the dial: centre (cluster_ring_x,
+ * cluster_ring_y), radius cluster_ring_r (left ring; the right one mirrors it and covers
+ * cluster_right_extra more). Measured on photos of an S6 C7.5 cluster. clE[y] = first visible x
+ * on row y. Along each ring runs a curved, segmented bar (cluster_left / cluster_right, e.g.
+ * boost and intake air); the panels start CL_SIDE pixels further in (clI[y]). */
 #define CL_RIGHT_EXTRA clusterRightExtra
-static short clE[CL_H];
-static int clRows(int *n1) { int n = nCluster - 1; if (n < 0) n = 0; *n1 = n > 3 ? 3 : n; return n > 3 ? 2 : (n > 0 ? 1 : 0); }
-/* tile i (0-based, after the large first item): row 1 holds up to 3, row 2 the rest */
+#define CL_BAR_IN 3                       /* side bar: gap from the ring edge */
+#define CL_BAR_W 15                       /*           width */
+#define CL_SIDE 32                        /* panels start this far inside the ring edge (with side bars) */
+#define CL_SEG 16                         /* side bar segments */
+#define CL_SEG_TOP 21
+#define CL_SEG_BOT 285
+/* tiles from CL_TILES_Y down to cluster_bottom. The cluster puts the navigation's street name
+ * (or "offroad") over the middle of the bottom ~40 rows, so values sit high in the tiles */
+#define CL_TILES_Y 118
+static short clE[CL_H], clI[CL_H];
+static int clRows(int *n1) { int n = nCluster; *n1 = n > 3 ? 3 : n; return n > 3 ? 2 : (n > 0 ? 1 : 0); }
+/* tile i: row 1 holds up to 3, row 2 the rest */
 static Box clTile(int i) {
-    int n1, rows = clRows(&n1), n = nCluster - 1;
+    int n1, rows = clRows(&n1), n = nCluster;
     int row = i < n1 ? 0 : 1, k = row ? n - n1 : n1, j = row ? i - n1 : i;
-    int y0 = rows == 1 ? 150 : (row ? 218 : 150), y1 = rows == 1 ? 280 : (row ? 280 : 212);
-    int xl = clE[y0] < clE[y1 - 1] ? clE[y0] : clE[y1 - 1];      /* the widest point of the row */
+    /* two rows: the first 76 high, the second to the bottom (its value stays above row 257,
+     * where the street name starts; the rest of the tile runs on behind it) */
+    int top = CL_TILES_Y, bot = clusterBottom, r1 = 76;
+    if (bot - top < 2 * r1 + 6) r1 = (bot - top - 6) / 2;
+    int y0 = rows == 1 ? top : (row ? top + r1 + 6 : top), y1 = rows == 1 ? bot : (row ? bot : top + r1);
+    int xl = clI[y0] < clI[y1 - 1] ? clI[y0] : clI[y1 - 1];      /* the widest point of the row */
     int w = (FB_W - 2 * xl - CL_RIGHT_EXTRA - 8 * (k - 1)) / k;
     Box b = { xl + j * (w + 8), y0, w, y1 - y0 };
     return b;
 }
-static const Box CL_BIG = { 0, 4, FB_W, 142 };
-#define CL_BAR_Y0 104
-#define CL_BAR_Y1 116
-#define CL_BAR_YM 110
-static int clBarL(int y) { return clE[y] + 18; }
-static int clBarR(int y) { return FB_W - clE[y] - CL_RIGHT_EXTRA - 18; }
-static int clLeft(Box b, int y)  { int e = clE[y]; return (b.x > e ? b.x : e) + 12; }               /* text starts here */
-static int clRight(Box b, int y) { int e = FB_W - clE[y] - CL_RIGHT_EXTRA; return (b.x + b.w < e ? b.x + b.w : e) - 12; }  /* text ends here */
+static const Box CL_BIG = { 0, 4, FB_W, CL_TILES_Y - 8 };
+static const Box CL_LOGO = { 250, 26, 300, 86 };   /* where the logo (or the big number) goes */
+static int clLeft(Box b, int y)  { int e = clI[y]; return (b.x > e ? b.x : e) + 12; }               /* text starts here */
+static int clRight(Box b, int y) { int e = FB_W - clI[y] - CL_RIGHT_EXTRA; return (b.x + b.w < e ? b.x + b.w : e) - 12; }  /* text ends here */
 static char clLabels[CLUSTER_MAX][32];
 
 static const char *cl_label(int k, char *out) {
@@ -215,6 +227,9 @@ static const char *cl_label(int k, char *out) {
     case CL_PEDAL:   u_app(out, 32, "PEDAL %"); break;
     case CL_ETHANOL: u_app(out, 32, "ETHANOL %"); break;
     case CL_POWER:   u_app(out, 32, "WHEEL "); u_app(out, 32, u_powerName()); break;
+    case CL_OILLEVEL: u_app(out, 32, "OIL LEVEL"); break;
+    case CL_SLIP:    u_app(out, 32, "SLIP %"); break;
+    case CL_BATTERY: u_app(out, 32, "BATTERY V"); break;
     }
     return out;
 }
@@ -240,40 +255,153 @@ static void cl_value(int k, char *s, int *col) {
     case CL_PEDAL:   v = live.pedal; break;
     case CL_ETHANOL: v = live.ethanol; break;
     case CL_POWER:   v = perf.inPull ? perf.whpLive : perf.whpPeak; if (perf.inPull) *col = C_AMBER; break;
+    case CL_OILLEVEL: {
+        const char *ot = health_oil_text();
+        if (health.oilLevel >= 0 && (!ot[0] || health.oilWarn == 8 || health.oilWarn == 7)) { v = health.oilLevel; break; }
+        if (health.oilLevel < 0 && !u_isnan(live.oilLevelEcu)) { v = live.oilLevelEcu; dec = 1; break; }
+        if (ot[0]) { u_cpy(s, ot[0] == 'N' && ot[1] == '/' ? "--" : "!", 24); *col = C_AMBER; return; }
+        v = u_nan(); break;
+    }
+    case CL_SLIP:    v = health.slipPct; dec = 1; if (!u_isnan(v) && v > slipWarnPct && live.pedal >= 50) *col = C_RED; break;
+    case CL_BATTERY: v = live.battery; dec = 1;
+                     if (!u_isnan(v)) {
+                         if (!u_isnan(live.rpm) && live.rpm > 500)                  /* charging: 13.2 - 14.8 V */
+                             *col = v > 15.0 || v < 12.4 ? C_RED : (v < 13.0 ? C_AMBER : C_GREEN);
+                         else *col = v < 11.8 ? C_RED : (v < 12.2 ? C_AMBER : C_WHITE);   /* resting */
+                     }
+                     break;
     }
     u_appf(s, 24, v, dec);
     if (u_isnan(v)) *col = C_DIM;
 }
+
 
 static void cl_tile_bg(Box b, const char *label) {
     rrect(b.x, b.y, b.w, b.h, 12, C_EDGE);
     rrect(b.x + 1, b.y + 1, b.w - 2, b.h - 2, 11, C_TILE);
     if (label) text(&F_LABEL, label, clLeft(b, b.y + 24), b.y + 24, C_LABEL, 0);
 }
-static void cluster_bg(void) {
-    {   /* fit the circle: f(R) = sqrt(R^2 - 20^2) - sqrt(R^2 - 300^2) = bottom - top */
-        double want = clusterEdgeBottom - clusterEdgeTop, lo = 301, hi = 100000, R = 0;
-        if (want > 0.5 && want < 280) {
-            for (int it = 0; it < 80; it++) {
-                double m = (lo + hi) / 2, f = u_sqrt(m * m - 400) - u_sqrt(m * m - 90000);
-                if (f > want) lo = m; else hi = m;
+
+/* ---- logo: a BMP file (24-bit, or 32-bit with alpha), scaled to fit CL_LOGO ---- */
+static unsigned char logoRGBA[300 * 100 * 4];
+static int logoW, logoH;
+static unsigned rd16(const unsigned char *p) { return p[0] | p[1] << 8; }
+static unsigned rd32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
+static void logo_load(void) {
+    static unsigned char f[1600000];
+    logoW = logoH = 0;
+    int n = plat_logo_read(f, sizeof f);
+    if (n < 54 || f[0] != 'B' || f[1] != 'M') { if (n > 0) plat_log("logo.bmp: not a BMP file"); return; }
+    unsigned off = rd32(f + 10), bpp = rd16(f + 28), comp = rd32(f + 30);
+    int w = (int)rd32(f + 18), h = (int)rd32(f + 22), topDown = h < 0;
+    if (topDown) h = -h;
+    if ((bpp != 24 && bpp != 32) || (comp != 0 && comp != 3) || w <= 0 || h <= 0 || w > 4000 || h > 4000) {
+        plat_log("logo.bmp: use an uncompressed 24- or 32-bit BMP"); return;
+    }
+    int stride = ((w * (int)bpp / 8) + 3) & ~3;
+    if ((long)off + (long)stride * h > n) { plat_log("logo.bmp: file is cut off"); return; }
+    /* fit into the box, keep the aspect ratio */
+    double sc = (double)CL_LOGO.w / w; if ((double)CL_LOGO.h / h < sc) sc = (double)CL_LOGO.h / h;
+    logoW = (int)(w * sc); logoH = (int)(h * sc);
+    if (logoW < 1 || logoH < 1) { logoW = logoH = 0; return; }
+    for (int y = 0; y < logoH; y++) for (int x = 0; x < logoW; x++) {
+        /* box filter over the source pixels that fall into this one */
+        int sx0 = (int)(x / sc), sx1 = (int)((x + 1) / sc), sy0 = (int)(y / sc), sy1 = (int)((y + 1) / sc);
+        if (sx1 <= sx0) sx1 = sx0 + 1; if (sy1 <= sy0) sy1 = sy0 + 1;
+        if (sx1 > w) sx1 = w; if (sy1 > h) sy1 = h;
+        long r = 0, g = 0, b = 0, a = 0, cnt = 0;
+        for (int yy = sy0; yy < sy1; yy++) {
+            const unsigned char *row = f + off + (long)stride * (topDown ? yy : h - 1 - yy);
+            for (int xx = sx0; xx < sx1; xx++) {
+                const unsigned char *px = row + xx * (bpp / 8);
+                int al = bpp == 32 ? px[3] : 255;
+                if (bpp == 24 && px[0] + px[1] + px[2] < 24) al = 0;        /* 24-bit: black = transparent */
+                b += px[0] * al; g += px[1] * al; r += px[2] * al; a += al; cnt++;
             }
-            R = (lo + hi) / 2;
         }
-        double cx = clusterEdgeBottom - (R > 0 ? u_sqrt(R * R - 400) : 0);
+        unsigned char *o = logoRGBA + (y * logoW + x) * 4;
+        o[0] = a ? r / a : 0; o[1] = a ? g / a : 0; o[2] = a ? b / a : 0; o[3] = cnt ? a / cnt : 0;
+    }
+    char l[64] = "logo.bmp loaded, "; u_appi(l, 64, logoW); u_app(l, 64, " x "); u_appi(l, 64, logoH); plat_log(l);
+}
+
+/* ---- curved side bars ---- */
+/* where an item sits on its bar (0 bottom .. 1 top), and the colour of segment position p */
+static double side_frac(int k) {
+    double v = u_nan(), lo = 0, hi = 1;
+    switch (k) {
+    case CL_BOOST:   return u_isnan(live.boostBar) ? u_nan() : barToFrac(live.boostBar);
+    case CL_IAT:     v = live.iat; lo = 0; hi = 100; break;
+    case CL_OIL:     v = live.oil; lo = 50; hi = 150; break;
+    case CL_COOLANT: v = live.coolant; lo = 50; hi = 130; break;
+    case CL_LAMBDA:  v = live.lambda; lo = 0.7; hi = 1.1; break;
+    case CL_RPM:     v = live.rpm; lo = 0; hi = 7000; break;
+    case CL_KNOCK:   v = u_isnan(live.knock) ? u_nan() : -live.knock; lo = 0; hi = 6; break;
+    case CL_PEDAL:   v = live.pedal; lo = 0; hi = 100; break;
+    case CL_SPEED:   v = live.speedKmh; lo = 0; hi = 260; break;
+    case CL_TIMING:  v = live.timing; lo = -10; hi = 30; break;
+    case CL_ETHANOL: v = live.ethanol; lo = 0; hi = 100; break;
+    case CL_SLIP:    v = health.slipPct; lo = 0; hi = 10; break;
+    case CL_POWER:   v = perf.inPull ? perf.whpLive : u_nan(); lo = 0; hi = 600; break;
+    default: return u_nan();
+    }
+    if (u_isnan(v)) return v;
+    return clamp01((v - lo) / (hi - lo));
+}
+static int side_color(int k, double p) {
+    if (k == CL_BOOST) {
+        double z = barToFrac(0);
+        if (p < z) return C_LABEL;                                         /* vacuum */
+        double q = (p - z) / (1 - z);
+        return q < 0.55 ? lerpColor(C_WHITE, C_AMBER, q / 0.55) : lerpColor(C_AMBER, C_RED, (q - 0.55) / 0.45);
+    }
+    if (k == CL_LAMBDA) return p < 0.2 || p > 0.88 ? C_AMBER : C_GREEN;
+    return p < 0.5 ? C_WHITE : (p < 0.65 ? C_AMBER : C_RED);
+}
+static void seg_rows(int k, int *ys, int *ye) {
+    double pitch = (CL_SEG_BOT - CL_SEG_TOP) / (double)CL_SEG;
+    *ye = (int)(CL_SEG_BOT - k * pitch); *ys = (int)(CL_SEG_BOT - (k + 1) * pitch + 3);
+}
+/* one segment, following the ring row by row (right = mirrored, inside the right ring) */
+static void side_seg(int right, int k, int rgb) {
+    int ys, ye; seg_rows(k, &ys, &ye);
+    for (int y = ys; y < ye; y++) {
+        int x0 = clE[y] + CL_BAR_IN;
+        int sh = (y == ys || y == ye - 1) ? 1 : 0;                     /* soften the corners */
+        if (right) x0 = FB_W - clE[y] - CL_RIGHT_EXTRA - CL_BAR_IN - CL_BAR_W;
+        rect(x0 + sh, y, CL_BAR_W - 2 * sh, 1, rgb);
+    }
+}
+static void side_bar(int right, int k, double peak) {
+    if (k < 0) return;
+    double f = side_frac(k);
+    int lit = u_isnan(f) ? 0 : (int)(f * CL_SEG + 0.5);
+    int pk = u_isnan(peak) ? -1 : (int)(peak * CL_SEG + 0.5) - 1;
+    for (int i = 0; i < CL_SEG; i++) {
+        double p = (i + 0.5) / CL_SEG;
+        int c = i < lit ? side_color(k, p) : (i == pk ? lerpColor(C_TRACK, side_color(k, p), 0.55) : C_TRACK);
+        side_seg(right, i, c);
+    }
+}
+
+static void cluster_bg(void) {
+    {   /* the ring edge: the dial's circle, moved in by the bezel */
+        double R = clusterRingR, cx = clusterRingX, cy = clusterRingY;
+        int side = (clusterLeft >= 0 || clusterRight >= 0) ? CL_SIDE : 0;
         for (int y = 0; y < CL_H; y++) {
-            double dy = y - 300.0;
-            double e = R > 0 ? cx + u_sqrt(R * R - dy * dy) : clusterEdgeTop + (clusterEdgeBottom - clusterEdgeTop) * y / 280.0;
+            double dy = y - cy, e = R * R > dy * dy ? cx + u_sqrt(R * R - dy * dy) : 330;
             clE[y] = (short)(e < 0 ? 0 : (e > 330 ? 330 : e + 0.5));
+            clI[y] = clE[y] + side;
         }
     }
+    logo_load();
     tgt = bgCluster;
     rect(0, 0, FB_W, CL_H, C_BG);
-    if (nCluster > 0) cl_tile_bg(CL_BIG, cl_label(clusterList[0], clLabels[0]));
-    for (int i = 1; i < nCluster; i++) cl_tile_bg(clTile(i - 1), cl_label(clusterList[i], clLabels[i]));
-    /* cut everything to the space between the rings, with a border along the curve */
+    cl_tile_bg(CL_BIG, 0);
+    for (int i = 0; i < nCluster; i++) cl_tile_bg(clTile(i), clusterList[i] == CL_BATTERY ? 0 : cl_label(clusterList[i], clLabels[i]));  /* battery: drawn live */
+    /* cut everything to the space inside the side bars, with a border along the curve */
     for (int y = 0; y < CL_H; y++) {
-        int e = clE[y];
+        int e = clI[y];
         int inTile = 0;                                   /* is there a tile on this row at the edge? */
         unsigned char *row = bgCluster + y * FB_W * 3;
         if (e > 0 && e < FB_W / 2) inTile = row[(e + 2) * 3] != (unsigned char)(C_BG >> 16) || row[(e + 2) * 3 + 1] != (unsigned char)(C_BG >> 8);
@@ -282,56 +410,112 @@ static void cluster_bg(void) {
         rect(FB_W - er, y, er, 1, C_BG);
         if (inTile) { rect(e, y, 1, 1, C_EDGE); rect(FB_W - er - 1, y, 1, 1, C_EDGE); }
     }
-    if (nCluster > 0 && clusterList[0] == CL_BOOST) {           /* boost bar: full width, ends follow the rings */
-        for (int y = CL_BAR_Y0; y < CL_BAR_Y1; y++) rect(clBarL(y), y, clBarR(y) - clBarL(y), 1, C_TRACK);
-        int l = clBarL(CL_BAR_YM), r = clBarR(CL_BAR_YM), nt = units.psi ? 9 : 6;
-        for (int k = 0; k <= nt; k++) {
-            int major = units.psi ? (k % 3) == 0 : (k % 2) == 0;
-            rect(l + (r - l) * k / nt, CL_BAR_Y1 + 3, 1, major ? 6 : 3, major ? C_LABEL : C_DIM);
+    /* scale ticks on the inner side of the bars, every second segment */
+    for (int side = 0; side < 2; side++) {
+        if ((side ? clusterRight : clusterLeft) < 0) continue;
+        for (int k = 0; k <= CL_SEG; k += 2) {
+            int ys, ye; seg_rows(k < CL_SEG ? k : CL_SEG - 1, &ys, &ye);
+            int y = k < CL_SEG ? ye + 1 : ys - 2;
+            if (y < 0 || y >= CL_H) continue;
+            int len = (k % 4 == 0) ? 8 : 5, x0 = clE[y] + CL_BAR_IN + CL_BAR_W + 3;
+            if (side) x0 = FB_W - clE[y] - CL_RIGHT_EXTRA - CL_BAR_IN - CL_BAR_W - 3 - len;
+            rect(x0, y, len, 2, C_DIM);
         }
-        text(&F_LABEL, units.psi ? "-15" : "-1", l, CL_BAR_Y1 + 23, C_LABEL, 0);
-        text(&F_LABEL, "0", l + (int)((r - l) * barToFrac(0) + 0.5), CL_BAR_Y1 + 23, C_LABEL, 1);
-        text(&F_LABEL, units.psi ? "+30" : "+2", r, CL_BAR_Y1 + 23, C_LABEL, 2);
     }
+    /* corner labels of the side-bar items */
+    static char ll[32], lr[32];
+    if (clusterLeft >= 0) text(&F_LABEL, cl_label(clusterLeft, ll), clLeft(CL_BIG, 28), 28, C_LABEL, 0);
+    if (clusterRight >= 0) text(&F_LABEL, cl_label(clusterRight, lr), clRight(CL_BIG, 28), 28, C_LABEL, 2);
+    /* the logo (baked into the background) */
+    if (logoW) {
+        int x0 = CL_LOGO.x + (CL_LOGO.w - logoW) / 2, y0 = CL_LOGO.y + (CL_LOGO.h - logoH) / 2;
+        for (int y = 0; y < logoH; y++) for (int x = 0; x < logoW; x++) {
+            const unsigned char *o = logoRGBA + (y * logoW + x) * 4;
+            if (o[3]) blend(x0 + x, y0 + y, (o[0] << 16) | (o[1] << 8) | o[2], o[3]);
+        }
+    }
+}
+
+/* oil level as a fraction of oil_level_max (from the menu software); NaN = no level known */
+static double oil_frac(void) {
+    if (health.oilLevel < 0) return u_nan();
+    double f = health.oilLevel / (double)oilLevelMax;
+    return f < 0 ? 0 : (f > 1.2 ? 1.2 : f);
+}
+/* horizontal segmented bar, MIN on the left, MAX on the right */
+static void oil_bar(int x0, int x1, int y, int h, double f) {
+    const int N = 10, gap = 3;
+    int w = (x1 - x0 - gap * (N - 1)) / N;
+    int lit = u_isnan(f) ? 0 : (int)(f * N + 0.5);
+    int c = u_isnan(f) ? C_TRACK : (f < 0.25 ? C_RED : (f < 0.45 ? C_AMBER : (f > 1.05 ? C_RED : C_GREEN)));
+    for (int k = 0; k < N; k++) rrect(x0 + k * (w + gap), y, w, h, h / 3 > 0 ? h / 3 : 1, k < lit ? c : C_TRACK);
+}
+/* cluster tile: oil level graph (or the status when the car reports one). 0 = draw the number instead */
+static int oil_graph(Box b, int base) {
+    const char *ot = health_oil_text();
+    double f = oil_frac();
+    if (u_isnan(f) && !ot[0]) return 0;                    /* only the ECU's raw value: show it as a number */
+    int l = clLeft(b, base - 8), r = clRight(b, base - 8) - 6;
+    if (ot[0] && health.oilWarn != 7 && health.oilWarn != 8) {   /* a real message: show it */
+        text(&F_SMALL, ot, r, base - 2, health.oilWarn == 2 || health.oilWarn == 3 || health.oilWarn == 11 ? C_RED : C_AMBER, 2);
+        return 1;
+    }
+    oil_bar(l, r, base - 22, 11, f);
+    text(&F_LABEL, "MIN", l, base + 2, C_DIM, 0);
+    text(&F_LABEL, "MAX", r, base + 2, C_DIM, 2);
+    return 1;
 }
 
 void render_cluster(void) {
     for (int i = 0; i < FB_W * CL_H * 3; i += 4) *(unsigned *)(fb + i) = *(const unsigned *)(bgCluster + i);
     char s[32]; int col;
-    if (nCluster <= 0) return;
-    int k0 = clusterList[0];
-    cl_value(k0, s, &col);
-    text(&F_BIG, s, 400, k0 == CL_BOOST ? 92 : 118, col, 1);
-    if (k0 == CL_BOOST) {
-        double b = live.boostBar;
-        if (!u_isnan(b) && b > peakBoost) peakBoost = b;
-        if (!u_isnan(b)) {                                 /* fill from 0: vacuum left (blue), boost right */
-            int l0 = clBarL(CL_BAR_YM), r0 = clBarR(CL_BAR_YM);
-            int xz = l0 + (int)((r0 - l0) * barToFrac(0) + 0.5), xv = l0 + (int)((r0 - l0) * barToFrac(b) + 0.5);
-            int fc = b < 0 ? C_BLUE : lerpColor(C_GREEN, C_AMBER, clamp01(b / B_MAX));
-            int xa = xv < xz ? xv : xz, xb = xv < xz ? xz : xv;
-            for (int y = CL_BAR_Y0; y < CL_BAR_Y1; y++) {
-                int a2 = xa < clBarL(y) ? clBarL(y) : xa, b2 = xb > clBarR(y) ? clBarR(y) : xb;
-                if (b2 > a2) rect(a2, y, b2 - a2, 1, fc);
-            }
+    if (!u_isnan(live.boostBar) && live.boostBar > peakBoost) peakBoost = live.boostBar;
+    /* side bars along the rings */
+    side_bar(0, clusterLeft, clusterLeft == CL_BOOST && peakBoost > -9 ? barToFrac(peakBoost) : u_nan());
+    side_bar(1, clusterRight, u_nan());
+    /* their values in the top corners (the left one large in the middle when there is no logo) */
+    if (clusterLeft >= 0) {
+        cl_value(clusterLeft, s, &col);
+        if (logoW) text(&F_CLVAL, s, clLeft(CL_BIG, 64), 64, col, 0);
+        else text(&F_CLBIG, s, 400, 98, col, 1);
+        if (clusterLeft == CL_BOOST) {
+            char m[32] = "MAX "; if (peakBoost > -9) u_appf(m, 32, u_boost(peakBoost), units.psi ? 1 : 2); else u_app(m, 32, "--");
+            text(&F_LABEL, m, clLeft(CL_BIG, logoW ? 88 : 48), logoW ? 88 : 48, C_AMBER, 0);
         }
-        if (peakBoost > -9) {
-            int l = clBarL(CL_BAR_YM), r = clBarR(CL_BAR_YM);
-            rect(l + (int)((r - l) * barToFrac(peakBoost) + 0.5) - 1, CL_BAR_Y0 - 5, 3, CL_BAR_Y1 - CL_BAR_Y0 + 10, C_WHITE);
-        }
-        char m[32] = "MAX "; if (peakBoost > -9) u_appf(m, 32, u_boost(peakBoost), units.psi ? 1 : 2); else u_app(m, 32, "--");
-        text(&F_LABEL, m, clRight(CL_BIG, CL_BIG.y + 24), CL_BIG.y + 24, C_AMBER, 2);
     }
-    for (int i = 1; i < nCluster; i++) {
-        Box b = clTile(i - 1);
+    if (clusterRight >= 0) { cl_value(clusterRight, s, &col); text(&F_CLVAL, s, clRight(CL_BIG, 64), 64, col, 2); }
+    /* shift light: rectangular segments along the top, like the side bars */
+    if (shiftRpm > 0 && shiftStartRpm > 0 && shiftRpm > shiftStartRpm) {
+        const int N = 15, x0 = 262, x1 = 538, y = 12, h = 10, gap = 4;
+        int w = (x1 - x0 - gap * (N - 1)) / N;
+        double rpm = live.rpm, f = u_isnan(rpm) ? 0 : (rpm - shiftStartRpm) / (double)(shiftRpm - shiftStartRpm);
+        int lit = f <= 0 ? 0 : (f >= 1 ? N : (int)(f * N + 0.5));
+        int flash = !u_isnan(rpm) && rpm >= shiftRpm;
+        int on = !flash || (plat_ms() / 70) % 2;
+        for (int k = 0; k < N; k++) {
+            double p = (k + 0.5) / N;
+            int c = flash ? C_RED : (p < 0.45 ? C_WHITE : (p < 0.75 ? C_AMBER : C_RED));
+            rect(x0 + k * (w + gap), y, w, h, (k < lit && on) ? c : C_TRACK);
+        }
+    }
+    for (int i = 0; i < nCluster; i++) {
+        Box b = clTile(i);
         cl_value(clusterList[i], s, &col);
-        int base = b.h > 100 ? b.y + b.h / 2 + 30 : b.y + 58;
-        text(&F_VALUE, s, clRight(b, base - 20), base, col, 2);
+        int base = b.h > 120 ? b.y + b.h / 2 + 10 : b.y + 50;          /* value just under the label, clear of the street name */
+        if (clusterList[i] == CL_OILLEVEL && oil_graph(b, base)) continue;
+        if (clusterList[i] == CL_BATTERY) {        /* for a minute after a start: the dip while cranking */
+            int ly = b.y + 24;
+            if (!u_isnan(health.batCrank) && plat_ms() - health.tCrank < 60000) {
+                char m[24] = "START "; u_appf(m, 24, health.batCrank, 1);
+                text(&F_LABEL, m, clLeft(b, ly), ly, health.batCrank < 9.6 ? C_RED : (health.batCrank < 10.2 ? C_AMBER : C_GREEN), 0);
+            } else text(&F_LABEL, "BATTERY V", clLeft(b, ly), ly, C_LABEL, 0);
+        }
+        text(&F_CLVAL, s, clRight(b, base - 16) - 6, base, col, 2);
     }
 }
 
 void render_init(void) {
-    for (int f = 0; f < 4; f++) {
+    for (int f = 0; f < NFONTS; f++) {
         for (int c = 0; c < 256; c++) gidx[f][c] = -1;
         for (int i = 0; i < FONTS[f]->count; i++) gidx[f][FONTS[f]->g[i].ch & 255] = (short)i;
     }
@@ -378,7 +562,7 @@ void render_init(void) {
     text(&F_LABEL, "DYNO", 16 + textW(&F_SMALL, "DS1") + 10, 27, C_LABEL, 0);
     static char pl[32]; pl[0] = 0; u_app(pl, 32, "WHEEL "); u_app(pl, 32, u_powerName()); u_app(pl, 32, " / RPM");
     tile_bg(D_GRAPH, pl);
-    tile_bg(D_BOT[0], "LAST PULL"); tile_bg(D_BOT[1], "BEST PULL"); tile_bg(D_BOT[2], "LAST PULL BOOST");
+    tile_bg(D_BOT[0], "LAST PULL"); tile_bg(D_BOT[1], "BEST PULL"); tile_bg(D_BOT[2], "TURBO");
     /* runs page */
     tgt = bgRuns;
     rect(0, 0, FB_W, FB_H, C_BG);
@@ -476,8 +660,35 @@ void render_frame(int screenFps) {
     s[0] = 0; u_appf(s, 48, u_temp(live.oil), 0);      value(T_GRID[3], s, live.oil > 130 ? C_RED : C_WHITE, 76);
     s[0] = 0; u_appf(s, 48, u_temp(live.coolant), 0);  value(T_GRID[4], s, live.coolant > 110 ? C_RED : C_WHITE, 76);
     s[0] = 0; u_appf(s, 48, live.knock, 1);    value(T_GRID[5], s, (!u_isnan(live.knock) && live.knock < -2.9) ? C_RED : C_WHITE, 76);
-    char tm[32] = "TIMING "; u_appf(tm, 32, live.timing, 1); u_app(tm, 32, "\xb0");
-    badge(T_GRID[5], tm, C_DIM);
+    if (health.knockShown) {                       /* worst knock above knock_min_rpm in this / the last full-throttle run */
+        char kh[40] = "";
+        if (u_isnan(health.knockWorst)) u_app(kh, 40, "WOT --");
+        else { u_appf(kh, 40, health.knockWorst, 1); u_app(kh, 40, " @"); u_appf(kh, 40, health.knockWorstRpm, 0); }
+        int kc = u_isnan(health.knockWorst) ? C_DIM : (health.knockWorst < -2.9 ? C_RED : (health.knockWorst < -1.4 ? C_AMBER : C_GREEN));
+        badge(T_GRID[5], kh, kc);
+    } else {
+        char tm[32] = "TIMING "; u_appf(tm, 32, live.timing, 1); u_app(tm, 32, "\xb0");
+        badge(T_GRID[5], tm, C_DIM);
+    }
+    {   /* RPM tile: estimated gear and clutch slip */
+        char gs[40] = "";
+        if (health.gear) {
+            u_app(gs, 40, "G"); u_appi(gs, 40, health.gear); u_app(gs, 40, "  SLIP ");
+            u_appf(gs, 40, health.slipPct < 0 ? 0 : health.slipPct, 1); u_app(gs, 40, "%");
+        }
+        int warn = health.gear && !u_isnan(health.slipPct) && health.slipPct > slipWarnPct && !u_isnan(live.pedal) && live.pedal >= 50;
+        if (gs[0]) badge(T_GRID[0], gs, warn ? C_RED : C_DIM);
+    }
+    {   /* oil temperature tile: oil level from the car */
+        const char *ot = health_oil_text();
+        char ol[40] = "";
+        if (ot[0]) u_app(ol, 40, ot);
+        else if (health.oilLevel >= 0) { Box ob = T_GRID[3]; oil_bar(ob.x + ob.w - 14 - 80, ob.x + ob.w - 14, ob.y + 14, 9, oil_frac()); }
+        else if (!u_isnan(live.oilLevelEcu)) { u_app(ol, 40, "LEVEL "); u_appf(ol, 40, live.oilLevelEcu, 1); }
+        int oc = (health.oilWarn == 0 || health.oilWarn == 1 || health.oilWarn == 5) ? C_AMBER
+               : (health.oilWarn == 2 || health.oilWarn == 3 || health.oilWarn == 11) ? C_RED : C_DIM;
+        if (ol[0]) badge(T_GRID[3], ol, oc);
+    }
 
     /* bottom row */
     s[0] = 0; u_appf(s, 48, u_speed(live.speedKmh), 0); value(T_BOT[0], s, C_WHITE, 76);
@@ -526,6 +737,40 @@ static void curve(const double *bin, int lo, int hi, double x0, double x1, doubl
         px = x; py = y;
     }
 }
+/* Turbo check, last pull: worst bank deviation (actual - target), verdict, per-bank values and
+ * the maximum wastegate duty, plus the last TURBO_N pulls as bars around zero (newest right). */
+static void turbo_tile(Box b) {
+    char s[48];
+    if (turboN == 0) {
+        value(b, "--", C_DIM, 76);
+        sub(b, "FULL THROTTLE ABOVE 3000 RPM", C_DIM);
+        return;
+    }
+    const TurboPull *p = &turboHist[0];
+    double w = p->dev1; if (!u_isnan(p->dev2) && p->dev2 < w) w = p->dev2;
+    static const char *VT[4] = { "OK", "BOOST LOW", "UNDERBOOST", "BANKS DIFFER" };
+    static const int VC[4] = { C_GREEN, C_AMBER, C_RED, C_AMBER };
+    s[0] = 0; if (w >= 0) u_app(s, 48, "+"); u_appf(s, 48, units.psi ? w * 14.5038 : w, units.psi ? 1 : 2);
+    text(&F_SMALL, s, b.x + b.w - 14, b.y + 66, VC[p->verdict], 2);
+    badge(b, VT[p->verdict], VC[p->verdict]);
+    /* history bars: +-0.25 bar full height */
+    int n = turboN, bx0 = b.x + 14, bw = 9, gap = 4, cy = b.y + 56, hh = 18;
+    hline(bx0, bx0 + TURBO_N * (bw + gap) - gap, cy, C_EDGE);
+    for (int i = 0; i < n; i++) {
+        const TurboPull *q = &turboHist[n - 1 - i];        /* oldest left */
+        double d = q->dev1; if (!u_isnan(q->dev2) && q->dev2 < d) d = q->dev2;
+        int h = (int)(d / 0.25 * hh); if (h > hh) h = hh; if (h < -hh) h = -hh;
+        int x = bx0 + i * (bw + gap);
+        if (h > -2 && h < 2) h = d < 0 ? -2 : 2;
+        if (h > 0) rect(x, cy - h, bw, h, VC[q->verdict]); else rect(x, cy, bw, -h, VC[q->verdict]);
+    }
+    char t[64] = "B1 ";
+    u_appf(t, 64, units.psi ? p->dev1 * 14.5038 : p->dev1, 2);
+    if (!u_isnan(p->dev2)) { u_app(t, 64, "  B2 "); u_appf(t, 64, units.psi ? p->dev2 * 14.5038 : p->dev2, 2); }
+    u_app(t, 64, "  WG "); u_appf(t, 64, p->wgMax, 0); u_app(t, 64, "%");
+    sub(b, t, C_LABEL);
+}
+
 static void render_dyno(void) {
     copy_bg(bgDyno);
     header_status();
@@ -583,14 +828,7 @@ static void render_dyno(void) {
     /* tiles */
     power_tile(D_BOT[0], perf.lastPeak, perf.lastPeakRpm, C_ORANGE);
     power_tile(D_BOT[1], perf.bestPeak, perf.bestPeakRpm, C_BLUE);
-    Box b = D_BOT[2];
-    s[0] = 0; u_appf(s, 48, u_boost(perf.lastBoost), units.psi ? 1 : 2); value(b, s, u_isnan(perf.lastBoost) ? C_DIM : C_WHITE, 76);
-    char t[48] = "";
-    if (!u_isnan(perf.lastFrom)) {
-        u_appf(t, 48, u_speed(perf.lastFrom), 0); u_app(t, 48, "-"); u_appf(t, 48, u_speed(perf.lastTo), 0);
-        u_app(t, 48, " "); u_app(t, 48, u_speedName()); u_app(t, 48, units.psi ? ", PSI" : ", BAR");
-    }
-    sub(b, t, C_LABEL);
+    turbo_tile(D_BOT[2]);
 }
 static void render_runs(void) {
     copy_bg(bgRuns);

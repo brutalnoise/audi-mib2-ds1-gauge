@@ -87,8 +87,24 @@ The screen between the dials (Audi: KOMO, "Kombi map output") is fed by the MMI:
 - **Our window:** the gauge service creates a second EGL window, 800×298, with displayable id `-7` (the display manager keeps two characters of the id), and declares a context for it once at start: `dmdt dc 98 -7`. A window that is in no active context is not shown anywhere.
 - **Switching:** `dmdt sc 1 <context>` is ignored for the cluster display. The menu software switches it with `DSIDisplayManagement.switchContext(context, 4, 9876)` (display 4, session 9876; `GfxStreamController`), and the keys add-on makes the same call: `cluster on 98` / `cluster off` (back to 73) over the link. The add-on gets the display manager as an OSGi service (`org.dsi.ifc.displaymanagement.DSIDisplayManagement`).
 - **Safety:** the add-on never declares contexts. Its watchdog switches back to 73 within about 3 s if the gauge stops sending; the gauge switches back when the DS1 goes quiet and when it exits.
-- **Visible area:** the dial rings cover the sides of the picture. The edge is modelled as a circle through `cluster_edge_top` (row 0) and `cluster_edge_bottom` (row 280) with its centre on row 300; the right ring covers `cluster_right_extra` more. Tiles, borders and the boost bar follow it (`clE[]` in `render.c`). Defaults are fitted to photos of an S6 C7.5 cluster.
+- **Visible area:** the dial rings cover the sides of the picture. Seen in the page's own pixels, the ring edge is a circle concentric with the dial (`cluster_ring_x`, `cluster_ring_y`, `cluster_ring_r`), fitted from photos of an S6 C7.5 and a reference layout; the right ring mirrors it (`cluster_right_extra`). The side bars (16 segments, with scale ticks) run along it, and the tiles stop at `cluster_bottom`; values sit above row 257, where the cluster draws the street name over the map view. Tiles, borders and the boost bar follow it (`clE[]` in `render.c`). Defaults are fitted to photos of an S6 C7.5 cluster.
 - **Limits:** the cluster shows the picture only in its map view. If the menu software switches the cluster itself (route guidance starting, a view change), it takes over; hold the star button twice to get the gauge back. Switching off always returns to context 73.
+
+## Car data from the menu software (CarData.java)
+
+The keys add-on also subscribes, read-only, to two of the menu software's own services and passes them to the gauge as text lines:
+- **Oil level:** `DSICarVehicleStates`, attribute `OILLEVELDATA` (2) → `oil <level> <warnings> <oilsystem>`.
+- **Car clock:** `DSICarTimeUnitsLanguage`, attributes `CLOCKDATE` (2) and `CLOCKTIME` (3) → `clock <y> <m> <d> <h> <mi> <s> <age ms>`, resent with its age when the gauge connects. The MMI's own system clock is not set (it starts at 1970), so this is what dates the log files and the turbo record.
+- **GPS:** `DSINavigation`, attribute `SOPOSPOSITION` (28) → `gps <state> <speed> <height> <satellites> <hdop×10>`. The position itself is not passed on. The values are raw (units as the navigation delivers them) and are logged for calibration; GPS-based timing and slope correction build on them.
+
+The listeners are `java.lang.reflect.Proxy` objects (the menu software uses `Proxy` itself), so the add-on needs no Audi types: interfaces are looked up by name and the data objects read by field name. `setNotification` is the same call the menu software's own screens use.
+
+## Health (health.c)
+
+- **Knock hold:** worst knock correction (most negative of `wkrv`…`wkrv_8`) above `knock_min_rpm` during full throttle, held for `knock_hold_s` after the run.
+- **Clutch slip:** rpm / road speed against the learned ratio of the ECU's gear (`gangi`; nominal S6 ratios as the starting point), smoothed, ignored for 0.6 s around a shift.
+- **Turbo check:** per pull, mean `pvdg1_w` / `pvdg2_w` minus `pvds_w` (target) with `pu_w` for the target in bar, max `tvldste_w`; kept in `turbo.txt` next to the results file and loaded at start.
+- Slip, knock, oil level and raw GPS are written to every CSV row (`slip_gear`, `slip_pct`, `oil_level_mmi`, `oil_status_mmi`, `oil_level_ecu`, `gps_*`).
 
 ## Start-up chain
 

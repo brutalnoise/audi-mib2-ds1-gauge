@@ -6,7 +6,7 @@
  * Without a card nothing is written; the card is looked for again every 10 s. */
 #include "core.h"
 
-static int open_ = 0, rows = 0;
+static int open_ = 0, rows = 0, numbered = 0;
 static double tStart = -1, tLastRow = -1, tEngineOff = -1;
 static long tNextCardTry = 0;
 static char state[40] = "";
@@ -33,14 +33,33 @@ static void numAuto(char *r, int max, double v) {
 
 static void two(char *s, int max, int v) { if (v < 10) u_app(s, max, "0"); u_appi(s, max, v); }
 
+static void dated_name(char *name, const int *d) {
+    u_cpy(name, "ds1_", 64);
+    u_appi(name, 64, d[0]); two(name, 64, d[1]); two(name, 64, d[2]); u_app(name, 64, "_");
+    two(name, 64, d[3]); two(name, 64, d[4]); two(name, 64, d[5]);
+    u_app(name, 64, logcfg.mode == 2 ? "_all.csv" : ".csv");
+}
+
 static int start_file(void) {
     char name[64] = "ds1_";
     int d[6];
-    if (plat_clock(d)) {
-        u_appi(name, 64, d[0]); two(name, 64, d[1]); two(name, 64, d[2]); u_app(name, 64, "_");
-        two(name, 64, d[3]); two(name, 64, d[4]); two(name, 64, d[5]);
-    } else { u_app(name, 64, "run_"); u_appi(name, 64, (int)(plat_ms() / 1000)); }
-    u_app(name, 64, logcfg.mode == 2 ? "_all.csv" : ".csv");
+    numbered = 0;
+    if (core_clock(d)) {
+        dated_name(name, d);
+    } else {
+        numbered = 1;
+        /* the MMI's clock is not set (it starts at 1970 at every boot): number the files instead,
+         * taking the next number that is free on the card, so a drive never overwrites another */
+        int free = 0;
+        for (int n = 1; n <= 9999 && !free; n++) {
+            u_cpy(name, "ds1_", 64);
+            if (n < 1000) u_app(name, 64, "0"); if (n < 100) u_app(name, 64, "0"); if (n < 10) u_app(name, 64, "0");
+            u_appi(name, 64, n);
+            u_app(name, 64, logcfg.mode == 2 ? "_all.csv" : ".csv");
+            if (!plat_sd_exists(name)) free = 1;
+        }
+        if (!free) return 0;
+    }
     if (plat_sd_open(name)) return 0;
     row[0] = 0;
     if (logcfg.mode == 2) {
@@ -56,6 +75,8 @@ static int start_file(void) {
         u_app(row, sizeof row, ",ethanol_pct,timing_deg,knock_deg,speed_"); u_app(row, sizeof row, sp);
         u_app(row, sizeof row, ",pedal_pct,gear,wheel_"); u_app(row, sizeof row, units.power == 2 ? "kw" : (units.power == 1 ? "ps" : "hp"));
     }
+    /* both modes: derived values and car data from the keys add-on (GPS raw, for calibration) */
+    u_app(row, sizeof row, ",slip_gear,slip_pct,oil_level_mmi,oil_status_mmi,oil_level_ecu,gps_speed_raw,gps_height_raw,gps_sats,gps_hdop,battery_v");
     u_app(row, sizeof row, "\n");
     plat_sd_write(row, u_len(row));
     char l[96] = "csv log started: DS1_logs/"; u_app(l, 96, name); plat_log(l);
@@ -67,6 +88,7 @@ static int start_file(void) {
 void logger_end(const char *why) {
     if (!open_) return;
     plat_sd_close();
+    { int d[6]; if (core_clock(d)) plat_sd_stamp(core_epoch(d)); }   /* "date modified" on the card */
     char l[96] = "csv log closed ("; u_app(l, 96, why); u_app(l, 96, "), rows "); u_appi(l, 96, rows); plat_log(l);
     open_ = 0; state[0] = 0;
 }
@@ -85,6 +107,17 @@ void logger_sample(double t) {
     if (running) tEngineOff = -1;
     else { if (tEngineOff < 0) tEngineOff = t; else if (t - tEngineOff > 60) { logger_end("engine off"); return; } }
     if (t < tStart) tStart = t;                    /* DS1 clock restarted */
+    /* the car's clock arrived after the file was started (the add-on starts a few minutes
+     * after boot): give the file its dated name, from the time the drive started */
+    if (numbered) {
+        int d[6];
+        if (core_clock(d)) {
+            numbered = 0;
+            core_from_epoch(core_epoch(d) - (long)(t - tStart + 0.5), d);
+            char name[64]; dated_name(name, d);
+            if (!plat_sd_exists(name) && plat_sd_rename(name) == 0) { char l[96] = "csv log renamed: DS1_logs/"; u_app(l, 96, name); plat_log(l); }
+        }
+    }
     if (tLastRow >= 0 && t - tLastRow < 1.0 / logcfg.hz - 0.002) return;
     tLastRow = t;
     row[0] = 0; u_appf(row, sizeof row, t - tStart, 3);
@@ -105,6 +138,17 @@ void logger_sample(double t) {
         num(row, sizeof row, core_gear() < 0 ? u_nan() : core_gear(), 0);
         num(row, sizeof row, perf.inPull ? u_power(perf.whpLive) : u_nan(), 0);
     }
+    int gpsFresh = health.tGps && plat_ms() - health.tGps < 2000;
+    num(row, sizeof row, health.gear ? health.gear : u_nan(), 0);
+    num(row, sizeof row, health.slipPct, 2);
+    num(row, sizeof row, health.oilLevel < 0 ? u_nan() : health.oilLevel, 0);
+    num(row, sizeof row, health.oilWarn < 0 ? u_nan() : health.oilWarn, 0);
+    num(row, sizeof row, live.oilLevelEcu, 2);
+    num(row, sizeof row, gpsFresh ? health.gpsSpeed : u_nan(), 0);
+    num(row, sizeof row, gpsFresh ? health.gpsHeight : u_nan(), 0);
+    num(row, sizeof row, gpsFresh ? health.gpsSats : u_nan(), 0);
+    num(row, sizeof row, gpsFresh ? health.gpsHdop : u_nan(), 1);
+    num(row, sizeof row, live.battery, 1);
     u_app(row, sizeof row, "\n");
     plat_sd_write(row, u_len(row));
     rows++;

@@ -53,6 +53,10 @@ for f in ds1gauge ds1start.sh ds1gauge.cfg; do
   mv -f $APP/$f.new $APP/$f || fail "rename $f"
 done
 chmod 755 $APP/ds1gauge $APP/ds1start.sh
+# optional: your own logo for the cluster page (mod/ds1gauge_install/logo.bmp)
+if [ -f $P/logo.bmp ]; then
+  cp $P/logo.bmp $APP/logo.bmp.new && $T -c $APP/logo.bmp.new $P/logo.bmp >> $LOG 2>&1 && mv -f $APP/logo.bmp.new $APP/logo.bmp && say "logo.bmp installed" || say "logo.bmp could not be copied - the cluster shows boost instead"
+fi
 rm -f $APP/disabled
 sync
 mount -ur /net/mmx/mnt/app 2>/dev/null

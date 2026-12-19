@@ -47,6 +47,11 @@ while not streaming: time.sleep(0.05)
 # wheels run ahead of the car for about 0.4 s (quattro), rpm follows the wheels.
 import os, random
 REAL = os.environ.get('MOCK_REAL') == '1'; SPIN = os.environ.get('MOCK_SPIN') == '1'
+# MOCK_SLIP=<pct>: clutch slips that much under full throttle from 4th gear up (rpm runs ahead of the wheels)
+# MOCK_KNOCK=1: knock correction -1.8 deg at 2500 rpm (should be ignored) and -3.4 deg at 5600 rpm in each gear
+SLIP = float(os.environ.get('MOCK_SLIP', '0')); KNOCK = os.environ.get('MOCK_KNOCK') == '1'
+# MOCK_WEAK_B2=<bar>: bank 2's turbo stays that far below the boost target (wastegate closes harder)
+WEAK_B2 = float(os.environ.get('MOCK_WEAK_B2', '0'))
 random.seed(7)
 GEARS = [0, 114, 67, 45.5, 33.8, 26.4, 21, 16]      # rpm per km/h, roughly an S6 7-speed (6600 rpm: 58/98/145/195 km/h)
 def shape(rpm):                                        # fraction of peak power over rpm
@@ -83,6 +88,7 @@ while t<(40 if REAL else 32):
     wheel = kmh + extra
     if REAL:
         rpm = 900 if phase!='run' else (wheel*GEARS[gear] if t >= shiftEnd else wheel*GEARS[gear]*1.02)
+        if phase=='run' and SLIP and gear >= 4 and t > shiftEnd + 0.5: rpm *= 1 + SLIP/100
         noise = lambda: random.gauss(0, 0.08)
     else:
         rpm=900 if phase!='run' else 3000+((kmh*40)%3500)
@@ -91,9 +97,20 @@ while t<(40 if REAL else 32):
     r1[1:5]=ts.to_bytes(4,'little')
     for w in ('VehV_vWhlFrtL','VehV_vWhlFrtR','VehV_vWhlRrL'): put(r1,w,max(0.0,wheel+noise()))
     put(r1,'wped_w',pedal); put(r1,'nmot_w',max(rpm,0)); put(r1,'psrg_w',962+boost*1000)
+    tgt = 962 + (1450 if phase=='run' and t-tstart > 0.6 else 0)
+    act = 962 + max(boost,0)*1000*0.97 if phase=='run' else 962
+    put(r1,'pvdg1_w', act); put(r1,'pvdg2_w', max(962, act - WEAK_B2*1000))
+    put(r1,'tvldste_w', (95 if WEAK_B2 else 72) if phase=='run' else 10)
     send(c,2,bytes(r1))
     if i%8==0:
-        r2=bytearray(base[2]); r2[1:5]=ts.to_bytes(4,'little'); put(r2,'VehV_vWhlRrR',max(0.0,wheel+noise())); send(c,2,bytes(r2))
+        r2=bytearray(base[2]); r2[1:5]=ts.to_bytes(4,'little'); put(r2,'VehV_vWhlRrR',max(0.0,wheel+noise()))
+        if REAL: put(r2,'gangi',gear if phase=='run' else 0)
+        put(r2,'Oil_lvl',7.5); put(r2,'pvds_w',tgt); put(r2,'pu_w',962)
+        k = 0.0
+        if KNOCK and phase=='run' and 2400 < rpm < 2700: k = -1.8
+        if KNOCK and phase=='run' and 5500 < rpm < 5800: k = -3.4
+        for w in ('wkrv','wkrv_2','wkrv_3','wkrv_4','wkrv_5','wkrv_6','wkrv_7','wkrv_8'): put(r2,w,k if w=='wkrv_3' else 0.0)
+        send(c,2,bytes(r2))
     i+=1; t+=dt; time.sleep(dt)
 if REAL: print('true peak wheel power %.0f hp' % peakSeen, flush=True)
 print('model: 0-100 %.2f s, 100-200 %.2f s, wheel power %.0f hp'%(t100 or -1, t200 or -1, WHP), flush=True)

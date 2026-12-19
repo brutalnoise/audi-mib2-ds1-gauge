@@ -28,6 +28,7 @@ public class Activator extends AbstractActivator implements Runnable {
         try {
             super.start(ctx);
             Cluster.ctx = ctx;
+            CarData.ctx = ctx;
             Thread t = new Thread(this, "ds1keys");
             t.setDaemon(true);
             t.start();
@@ -39,6 +40,7 @@ public class Activator extends AbstractActivator implements Runnable {
     public void stop(BundleContext ctx) {
         stopping = true;
         try { if (admin != null && gate != null) admin.removeEventFilter(gate); } catch (Throwable e) { }
+        try { CarData.stop(); } catch (Throwable e) { }
         try { Cluster.off("cluster: add-on stopping - map back"); } catch (Throwable e) { }
         try { if (link != null) link.close(); } catch (Throwable e) { }
         try { super.stop(ctx); } catch (Throwable e) { }
@@ -50,6 +52,7 @@ public class Activator extends AbstractActivator implements Runnable {
             link = new Link();
             gate = new Gate(link);
             Cluster.link = link;
+            CarData.link = link;
             Cluster.startWatchdog();
             for (int i = 0; i < 150 && !stopping; i++) {          /* up to 5 minutes for the HMI */
                 HMIService h = framework == null ? null : framework.getHMIService();
@@ -60,6 +63,9 @@ public class Activator extends AbstractActivator implements Runnable {
             if (admin == null) { Log.p("no event dispatcher - add-on not active"); return; }
             admin.addEventFilter(gate);
             Log.p("key filter installed");
+            Thread cd = new Thread("ds1keys-cardata") { public void run() { try { CarData.start(); } catch (Throwable e) { } } };
+            cd.setDaemon(true);
+            cd.start();
             link.serve();                                          /* until stop() */
         } catch (Throwable e) {
             if (!stopping) Log.p("stopped", e);
